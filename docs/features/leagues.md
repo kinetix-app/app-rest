@@ -19,6 +19,8 @@ All endpoints below require the existing authenticated account under `/api/v1`.
 - `GET /leagues/{id}/standings/page`: ranked members for optional `round_id` in the same league. When omitting it, use optional `scoring_formula` to combine only rounds that use that formula. It defaults to the current round’s formula. Supply `offset` and `limit` (default 20, maximum 50) and use the returned `next_offset` for the next page. Zero-score members are included and ties sort by member ID. Refresh from the start to reconcile a live ranking after scores change.
 - `GET /leagues/{id}/standings/contributions`: credited workouts for the same round or formula filters. An existing round without contributions returns an empty page. An unknown round ID or an ID belonging to another league returns 404. Rows include member identity and picture, local day, round dates, points, source session ID and completion time. They sort by most recent local day, then member ID and source session ID. Use `next_offset` and the same limits as the standings page. Private calculation inputs appear only on the viewer’s own scores.
 - `GET /leagues/{id}/members/{member_id}/score-history`: the member’s credited workouts, newest day and then highest source session ID first, including round dates, exact points, source session ID and completion time. Send the returned `next_before` and `next_before_session_id` as `before` and `before_session_id` to continue a page without skipping remaining workouts on the same day. A date by itself filters to earlier days. Use `limit` to bound the page. Both accounts must belong to the same league. Calculation inputs appear only for the source owner. Workout names, exercises and full session details stay private.
+- `GET /leagues/{id}/penalty-pool`: members can read the active and configured lists plus the next effective boundary when they differ.
+- `PUT /leagues/{id}/penalty-pool`: admins replace the configured list with `{"penalties":["Choose the next playlist"]}`. Supply up to 20 distinct, nonblank entries of at most 120 characters. An empty array schedules removal. Entries are trimmed and compared case-insensitively. Edits take effect at the next round and preserve all previous pools.
 - `GET /leagues/{id}/results/pending`: lazily closes expired rounds and returns persisted, oldest-first results without acknowledging them.
 - `POST /leagues/{id}/results/{result_id}/acknowledge`: 204, membership-scoped, idempotent, monotonic acknowledgement after actual display. It never acknowledges another member. Crashes or simultaneous devices can repeat a display before acknowledgement.
 
@@ -41,6 +43,8 @@ Rounds use local midnight in the immutable league timezone, with local calendar 
 Closure saves standings and all tied minimum-score losers; fewer than two eligible members has no loser. All-zero rounds with at least two members make all lose. New members participate from incorporation. Closure creates no penalty or post and erases no points.
 
 ## Persistence and boundaries
+
+Revision `20261130_03` stores penalty pool versions by league and effective round boundary. Existing leagues start with an empty pool.
 
 Revision `20261130_02` stores scoring rules on leagues and rounds, preserves existing scores and marks existing rules with the legacy defaults. Its score key enforces one credit per league and session. The previous schema cannot retain newer settings or standings, so the downgrade requires legacy rules.
 

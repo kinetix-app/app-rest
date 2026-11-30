@@ -425,6 +425,13 @@ CREATE TABLE league_result (
     FOREIGN KEY (league_id, round_id) REFERENCES league_round (league_id, id)
 );
 
+CREATE TABLE league_penalty_pool (
+    league_id BIGINT NOT NULL REFERENCES league(id),
+    effective_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    penalties TEXT[] NOT NULL,
+    PRIMARY KEY (league_id, effective_at)
+);
+
 CREATE TABLE league_member (
     user_id BIGINT NOT NULL REFERENCES users(id),
     league_id BIGINT NOT NULL REFERENCES league(id),
