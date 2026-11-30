@@ -1,10 +1,11 @@
 """Idempotent lazy closure and monotonic per-member acknowledgement.
 
-A league row lock serializes closure, credit and acknowledgements. Reading pending
-results never acknowledges display. No penalty, post or destructive reset occurs.
+A league row lock serializes closure, credit and acknowledgements. Closure saves
+the draw with the result, and reading pending results never acknowledges display.
 """
 
 from datetime import UTC, datetime
+from secrets import randbelow
 
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -12,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.features.leagues.calendar import materialize_rounds
 from app.features.leagues.errors import LeagueNotFound
 from app.features.leagues.models import league_member, league_round
+from app.features.leagues.penalties import penalties_at
 from app.features.leagues.presentation import member_picture_urls
 from app.features.leagues.result_models import league_result
 from app.features.leagues.standings import lock_league, round_standings
@@ -50,6 +52,10 @@ async def close_rounds(session: AsyncSession, row, now: datetime):
             "standings": standings,
             "loser_user_ids": losers,
         }
+        options = await penalties_at(session, row.id, period.start_at) if losers else []
+        if options:
+            snapshot["penalty_options"] = options
+            snapshot["selected_penalty_index"] = randbelow(len(options))
         await session.execute(
             league_result.insert().values(
                 league_id=row["id"], round_id=period["id"], snapshot=snapshot
@@ -97,6 +103,8 @@ async def pending_results(session: AsyncSession, user_id: int, league_id: int, n
         )
         pictures = await member_picture_urls(session, league_id)
         for item in result:
+            item.pop("selected_penalty_index", None)
+            item.setdefault("penalty_options", [])
             item["standings"] = [
                 {**member, "picture_url": pictures.get(member["user_id"])}
                 for member in item["standings"]
@@ -106,6 +114,26 @@ async def pending_results(session: AsyncSession, user_id: int, league_id: int, n
     except Exception:
         await session.rollback()
         raise
+
+
+async def reveal_penalty(session: AsyncSession, user_id: int, league_id: int, result_id: int):
+    async with session.begin():
+        await lock_league(session, user_id, league_id)
+        snapshot = await session.scalar(
+            sa.select(league_result.c.snapshot)
+            .join(league_round, league_round.c.id == league_result.c.round_id)
+            .join(league_member, league_member.c.league_id == league_result.c.league_id)
+            .where(
+                league_result.c.id == result_id,
+                league_result.c.league_id == league_id,
+                league_member.c.user_id == user_id,
+                league_member.c.joined_at < league_round.c.end_at,
+            )
+        )
+        if snapshot is None or "selected_penalty_index" not in snapshot:
+            raise LeagueNotFound
+        index = snapshot["selected_penalty_index"]
+        return {"selected_index": index, "penalty": snapshot["penalty_options"][index]}
 
 
 async def acknowledge_result(session: AsyncSession, user_id: int, league_id: int, result_id: int):
