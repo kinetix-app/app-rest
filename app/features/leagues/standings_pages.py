@@ -7,10 +7,11 @@ from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.features.accounts.models import Profile
+from app.features.leagues.calendar import materialize_rounds
 from app.features.leagues.errors import LeagueNotFound
 from app.features.leagues.models import league_member, league_round, league_score
 from app.features.leagues.presentation import member_picture_url
-from app.features.leagues.standings import lock_league, materialize_rounds
+from app.features.leagues.standings import lock_league
 from app.features.leagues.standings_schemas import (
     CalculationInputs,
     ContributionItem,
@@ -38,7 +39,7 @@ async def get_round_catalog(session: AsyncSession, viewer_id: int, league_id: in
         current = await materialize_rounds(session, league, datetime.now(UTC))
         rows = (
             await session.execute(
-                sa.select(rounds.c.id, rounds.c.start_at, rounds.c.end_at)
+                sa.select(rounds.c.id, rounds.c.start_at, rounds.c.end_at, rounds.c.round_frequency)
                 .where(rounds.c.league_id == league_id, rounds.c.start_at <= current.start_at)
                 .order_by(rounds.c.start_at.desc())
             )

@@ -4,10 +4,9 @@ from fastapi import APIRouter, HTTPException, Response
 
 from app.core.auth.dependencies import CurrentUser
 from app.db.session import DatabaseSession
-from app.features.leagues.errors import LeagueNotFound
+from app.features.leagues.errors import LeagueNotFound, LegacyLeagueUnavailable
 from app.features.leagues.results import acknowledge_result, pending_results
 from app.features.leagues.router import LeagueId
-from app.features.leagues.standings import LegacyLeagueUnavailable
 
 router = APIRouter(prefix="/leagues", tags=["leagues"])
 

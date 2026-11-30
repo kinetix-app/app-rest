@@ -1,6 +1,7 @@
 """Member-private league pictures with administrator-only replacement and removal."""
 
 import asyncio
+from datetime import UTC, datetime
 from uuid import uuid4
 
 import sqlalchemy as sa
@@ -11,7 +12,8 @@ from app.core.storage.azure import BlobStorage
 from app.features.accounts.errors import PictureMissing, PictureStorageUnavailable
 from app.features.accounts.pictures import MAX_PICTURE_BYTES as MAX_PICTURE_BYTES
 from app.features.accounts.pictures import normalize_picture
-from app.features.leagues.errors import LeagueNotFound
+from app.features.leagues.calendar import materialize_rounds
+from app.features.leagues.errors import LeagueNotFound, LegacyLeagueUnavailable
 from app.features.leagues.models import league, league_member
 from app.features.leagues.schemas import (
     LeagueConfiguration,
@@ -33,12 +35,8 @@ def _prefix(league_id: int) -> str:
     return f"leagues/{league_id}/"
 
 
-async def _authorized_name(
-    session: AsyncSession, user_id: int, league_id: int, *, admin: bool = False
-) -> str | None:
+async def _authorized_name(session: AsyncSession, user_id: int, league_id: int) -> str | None:
     async with session.begin():
-        if admin:
-            return await require_league_admin(session, user_id, league_id)
         return await _member_picture(session, user_id, league_id)
 
 
@@ -69,9 +67,16 @@ async def _save_settings(
     session: AsyncSession, user_id: int, league_id: int, values: dict
 ) -> tuple[LeagueDetail, str | None]:
     async with session.begin():
-        previous = await require_league_admin(session, user_id, league_id, lock=True)
+        settings = await require_league_admin(
+            session, user_id, league_id, lock=True, creator_only="round_frequency" in values
+        )
+        if values.get("round_frequency", settings.round_frequency) != settings.round_frequency:
+            if settings.timezone is None:
+                raise LegacyLeagueUnavailable
+            # Freeze every round through this instant before publishing the next settings.
+            await materialize_rounds(session, settings, datetime.now(UTC))
         await session.execute(league.update().where(league.c.id == league_id).values(**values))
-        return await get_league(session, user_id, league_id), previous
+        return await get_league(session, user_id, league_id), settings.picture_blob_name
 
 
 async def _upload_new_picture(
@@ -126,7 +131,10 @@ async def _save_with_picture(
     content_type: str | None,
     values: dict,
 ) -> LeagueDetail:
-    await _authorized_name(session, user_id, league_id, admin=True)
+    async with session.begin():
+        await require_league_admin(
+            session, user_id, league_id, creator_only="round_frequency" in values
+        )
     name = await _upload_new_picture(storage, league_id, data, content_type)
     try:
         result, previous = await _save_settings(
@@ -169,7 +177,7 @@ async def update_configuration(
     image: bytes | None,
     content_type: str | None,
 ) -> LeagueDetail:
-    values = {"name": data.name, "description": data.description}
+    values = data.model_dump(exclude={"remove_picture"}, exclude_unset=True)
     if image is not None:
         return await _save_with_picture(
             session, user_id, league_id, storage, image, content_type, values

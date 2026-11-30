@@ -3,7 +3,8 @@ from decimal import Decimal
 
 import pytest
 
-from app.features.leagues.calculation import calculate_score, elapsed_microseconds, weekly_bounds
+from app.features.leagues.calculation import calculate_score, elapsed_microseconds
+from app.features.leagues.calendar import round_end, weekly_bounds
 
 
 def test_hand_calculation_and_integer_half_up():
@@ -31,3 +32,22 @@ def test_calendar_weeks_include_sunday_and_dst(month, day, hours):
     assert start <= instant < end
     assert weekly_bounds(end - timedelta(microseconds=1), "Europe/Madrid") == (start, end)
     assert weekly_bounds(end, "Europe/Madrid")[0] == end
+
+
+@pytest.mark.parametrize(
+    "start,frequency,expected",
+    [
+        # A first partial fortnight followed by a full fortnight across spring DST.
+        ((2026, 3, 10, 15), "biweekly", (2026, 3, 22, 23)),
+        ((2026, 3, 22, 23), "biweekly", (2026, 4, 5, 22)),
+        ((2026, 1, 21, 12), "monthly", (2026, 1, 31, 23)),
+        ((2026, 1, 31, 23), "monthly", (2026, 2, 28, 23)),
+        ((2028, 1, 31, 23), "monthly", (2028, 2, 29, 23)),
+        ((2026, 2, 28, 23), "monthly", (2026, 3, 31, 22)),
+        ((2026, 12, 22, 12), "monthly", (2026, 12, 31, 23)),
+    ],
+)
+def test_round_end_is_the_next_local_cadence_boundary(start, frequency, expected):
+    assert round_end(datetime(*start, tzinfo=UTC), "Europe/Madrid", frequency) == datetime(
+        *expected, tzinfo=UTC
+    )

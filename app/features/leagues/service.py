@@ -6,12 +6,14 @@ from datetime import UTC, datetime, timedelta
 
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.features.accounts.models import Profile
 from app.features.leagues.errors import (
     InvitationExpired,
     InvitationNotFound,
+    LeagueCreatorRequired,
     LeagueForbidden,
     LeagueNotFound,
     LeagueRoleChangeForbidden,
@@ -53,6 +55,7 @@ async def create_league(
                         league.c.name,
                         league.c.description,
                         league.c.timezone,
+                        league.c.round_frequency,
                         league.c.created_at,
                     )
                 )
@@ -84,6 +87,7 @@ async def get_league(session: AsyncSession, user_id: int, league_id: int) -> Lea
                     league.c.name,
                     league.c.description,
                     league.c.timezone,
+                    league.c.round_frequency,
                     league.c.created_at,
                     league.c.picture_blob_name,
                     league.c.created_by.label("creator_id"),
@@ -131,23 +135,21 @@ async def get_league(session: AsyncSession, user_id: int, league_id: int) -> Lea
 
 
 async def require_league_admin(
-    session: AsyncSession, user_id: int, league_id: int, *, lock: bool = False
-) -> str | None:
+    session: AsyncSession,
+    user_id: int,
+    league_id: int,
+    *,
+    lock: bool = False,
+    creator_only: bool = False,
+) -> RowMapping:
     membership = sa.select(league_member.c.role).where(
         league_member.c.league_id == league_id, league_member.c.user_id == user_id
     )
+    query = sa.select(league).where(league.c.id == league_id, membership.exists())
     if lock:
         # Result acknowledgement and configuration both acquire league before membership.
-        query = (
-            sa.select(league.c.picture_blob_name)
-            .where(league.c.id == league_id, membership.exists())
-            .with_for_update()
-        )
-    else:
-        query = sa.select(league.c.picture_blob_name).where(
-            league.c.id == league_id, membership.exists()
-        )
-    row = (await session.execute(query)).one_or_none()
+        query = query.with_for_update()
+    row = (await session.execute(query)).mappings().one_or_none()
     if row is None:
         raise LeagueNotFound
     if lock:
@@ -157,7 +159,9 @@ async def require_league_admin(
         raise LeagueNotFound
     if role.role != "admin":
         raise LeagueForbidden
-    return row.picture_blob_name
+    if creator_only and row.created_by != user_id:
+        raise LeagueCreatorRequired
+    return row
 
 
 async def rename_league(

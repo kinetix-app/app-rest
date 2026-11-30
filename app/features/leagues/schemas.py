@@ -13,6 +13,8 @@ from pydantic import (
     model_validator,
 )
 
+from app.features.leagues.calendar import RoundFrequency
+
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 Description = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
 Role = Literal["admin", "member"]
@@ -23,6 +25,7 @@ class LeagueCreate(BaseModel):
     name: Name
     description: Description | None = None
     timezone: Annotated[str, StringConstraints(min_length=1, max_length=100)]
+    round_frequency: RoundFrequency = "weekly"
 
     @field_validator("timezone")
     @classmethod
@@ -56,6 +59,7 @@ class LeagueConfiguration(BaseModel):
     name: Name
     description: Description | None
     remove_picture: bool = Field(default=False, strict=True)
+    round_frequency: RoundFrequency = "weekly"
 
 
 class LeagueSummary(BaseModel):
@@ -74,6 +78,7 @@ class LeagueListItem(LeagueSummary):
 class LeagueCreated(LeagueSummary):
     description: str | None = None
     created_at: datetime
+    round_frequency: RoundFrequency
 
 
 class LeagueMember(BaseModel):

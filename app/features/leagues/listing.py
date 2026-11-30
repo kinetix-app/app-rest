@@ -1,11 +1,11 @@
-"""Batched private league cards with the viewer's current-week competition rank."""
+"""Batched private league cards with the viewer's current-round competition rank."""
 
 from datetime import UTC, datetime
 
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.features.leagues.calculation import weekly_bounds
+from app.features.leagues.calendar import current_round_end
 from app.features.leagues.models import league, league_member, league_round, league_score
 from app.features.leagues.presentation import picture_url
 from app.features.leagues.schemas import LeagueListItem
@@ -14,6 +14,15 @@ from app.features.leagues.schemas import LeagueListItem
 async def list_leagues(
     session: AsyncSession, user_id: int, *, now: datetime | None = None
 ) -> list[LeagueListItem]:
+    instant = now if now is not None else datetime.now(UTC)
+    latest = (
+        sa.select(league_round.c.id.label("round_id"), league_round.c.end_at)
+        .where(league_round.c.league_id == league.c.id, league_round.c.start_at <= instant)
+        .order_by(league_round.c.start_at.desc())
+        .limit(1)
+        .correlate(league)
+        .lateral()
+    )
     # Aggregate memberships once; never fetch a complete standings payload per card.
     counts = (
         sa.select(league_member.c.league_id, sa.func.count().label("member_count"))
@@ -27,13 +36,18 @@ async def list_leagues(
                     league.c.id,
                     league.c.name,
                     league.c.timezone,
+                    league.c.round_frequency,
+                    league.c.created_at,
                     league.c.picture_blob_name,
                     league_member.c.role,
                     league_member.c.joined_at,
                     counts.c.member_count,
+                    latest.c.round_id,
+                    latest.c.end_at,
                 )
                 .join(league_member, league_member.c.league_id == league.c.id)
                 .join(counts, counts.c.league_id == league.c.id)
+                .outerjoin(latest, sa.true())
                 .where(league_member.c.user_id == user_id)
                 .order_by(league.c.id)
             )
@@ -41,18 +55,30 @@ async def list_leagues(
         .mappings()
         .all()
     )
-    instant = now if now is not None else datetime.now(UTC)
-    valid = [row for row in rows if row.timezone is not None and row.joined_at is not None]
+    valid = [
+        row
+        for row in rows
+        if row.timezone is not None and row.joined_at is not None and row.created_at <= instant
+    ]
     positions = {}
     if valid:
+        periods = []
+        for row in valid:
+            if row.end_at is not None and row.end_at > instant:
+                periods.append((row.id, row.round_id, row.end_at))
+            else:
+                end_at = current_round_end(
+                    instant, row.end_at or row.created_at, row.timezone, row.round_frequency
+                )
+                periods.append((row.id, sa.cast(sa.null(), sa.BigInteger), end_at))
         boundaries = (
             sa.values(
                 sa.column("league_id", sa.BigInteger),
-                sa.column("start_at", sa.DateTime(timezone=True)),
+                sa.column("round_id", sa.BigInteger),
                 sa.column("end_at", sa.DateTime(timezone=True)),
             )
-            .data([(row.id, *weekly_bounds(instant, row.timezone)) for row in valid])
-            .cte("current_week")
+            .data(periods)
+            .cte("current_round")
         )
         totals = (
             sa.select(
@@ -61,22 +87,14 @@ async def list_leagues(
                 sa.func.sum(league_score.c.score).label("score"),
             )
             .join(
-                league_round,
-                sa.and_(
-                    league_round.c.id == league_score.c.round_id,
-                    league_round.c.league_id == league_score.c.league_id,
-                ),
-            )
-            .join(
                 boundaries,
                 sa.and_(
-                    boundaries.c.league_id == league_round.c.league_id,
-                    boundaries.c.start_at == league_round.c.start_at,
-                    boundaries.c.end_at == league_round.c.end_at,
+                    boundaries.c.league_id == league_score.c.league_id,
+                    boundaries.c.round_id == league_score.c.round_id,
                 ),
             )
             .group_by(league_score.c.league_id, league_score.c.user_id)
-            .cte("weekly_totals")
+            .cte("round_totals")
         )
         ranked = (
             sa.select(
@@ -99,7 +117,7 @@ async def list_leagues(
             )
             # Match current-round standings: unknown/future incorporation is ineligible.
             .where(league_member.c.joined_at < boundaries.c.end_at)
-            .cte("weekly_rankings")
+            .cte("round_rankings")
         )
         positions = dict(
             (

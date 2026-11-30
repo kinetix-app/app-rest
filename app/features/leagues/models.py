@@ -6,6 +6,7 @@ from app.db.base import Base
 
 USER_ID_REFERENCE = "users.id"
 LEAGUE_ID_REFERENCE = "league.id"
+ROUND_FREQUENCY_COMMENT = "Values: weekly, biweekly, monthly"
 
 league = sa.Table(
     "league",
@@ -14,6 +15,13 @@ league = sa.Table(
     sa.Column("name", sa.Text(), nullable=False),
     sa.Column("description", sa.Text(), nullable=True),
     sa.Column("timezone", sa.String(100), nullable=True),
+    sa.Column(
+        "round_frequency",
+        sa.String(16),
+        nullable=False,
+        server_default="weekly",
+        comment=ROUND_FREQUENCY_COMMENT,
+    ),
     sa.Column("picture_blob_name", sa.Text(), nullable=True),
     sa.Column(
         "created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()
@@ -38,6 +46,13 @@ league_round = sa.Table(
     sa.Column("league_id", sa.BigInteger, sa.ForeignKey(LEAGUE_ID_REFERENCE), nullable=False),
     sa.Column("start_at", sa.DateTime(timezone=True), nullable=False),
     sa.Column("end_at", sa.DateTime(timezone=True), nullable=False),
+    sa.Column(
+        "round_frequency",
+        sa.String(16),
+        nullable=False,
+        server_default="weekly",
+        comment=ROUND_FREQUENCY_COMMENT,
+    ),
     sa.UniqueConstraint("league_id", "start_at"),
     sa.UniqueConstraint("league_id", "id", name="uq_league_round_league_id_id"),
 )

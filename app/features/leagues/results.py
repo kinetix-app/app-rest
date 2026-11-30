@@ -9,11 +9,12 @@ from datetime import UTC, datetime
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.features.leagues.calendar import materialize_rounds
 from app.features.leagues.errors import LeagueNotFound
 from app.features.leagues.models import league_member, league_round
 from app.features.leagues.presentation import member_picture_urls
 from app.features.leagues.result_models import league_result
-from app.features.leagues.standings import lock_league, materialize_rounds, round_standings
+from app.features.leagues.standings import lock_league, round_standings
 
 
 async def close_rounds(session: AsyncSession, row, now: datetime):

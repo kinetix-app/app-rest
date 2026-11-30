@@ -4,6 +4,8 @@ from datetime import date, datetime
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.features.leagues.calendar import RoundFrequency
+
 
 class StandingsPageQuery(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -16,6 +18,7 @@ class RoundSummary(BaseModel):
     id: int
     start_at: datetime
     end_at: datetime
+    round_frequency: RoundFrequency
 
 
 class RoundCatalog(BaseModel):

@@ -8,9 +8,9 @@ from fastapi import APIRouter, HTTPException, Query
 
 from app.core.auth.dependencies import CurrentUser
 from app.db.session import DatabaseSession
-from app.features.leagues.errors import LeagueNotFound
+from app.features.leagues.errors import LeagueNotFound, LegacyLeagueUnavailable
 from app.features.leagues.router import LeagueId
-from app.features.leagues.standings import LegacyLeagueUnavailable, get_standings
+from app.features.leagues.standings import get_standings
 from app.features.leagues.standings_pages import (
     RoundNotFound,
     get_contributions_page,

@@ -388,15 +388,19 @@ CREATE TABLE league (
     created_by BIGINT NOT NULL REFERENCES users(id),
     timezone VARCHAR(100),
     picture_blob_name TEXT,
-    description TEXT
+    description TEXT,
+    -- Values: weekly, biweekly, monthly. Applies to the next round.
+    round_frequency VARCHAR(16) DEFAULT 'weekly' NOT NULL
 );
 
--- Timezone-aware week boundaries preserve active round and result identities.
+-- Timezone-aware round boundaries preserve active round and result identities.
 CREATE TABLE league_round (
     id BIGSERIAL PRIMARY KEY,
     league_id BIGINT NOT NULL REFERENCES league(id),
     start_at TIMESTAMP WITH TIME ZONE NOT NULL,
     end_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    -- Values: weekly, biweekly, monthly. Frozen for this round.
+    round_frequency VARCHAR(16) DEFAULT 'weekly' NOT NULL,
     UNIQUE (league_id, start_at),
     UNIQUE (league_id, id)
 );

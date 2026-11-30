@@ -17,32 +17,10 @@ from app.features.leagues.calculation import (
     calculate_score,
     elapsed_microseconds,
     local_day,
-    weekly_bounds,
 )
-from app.features.leagues.models import league, league_member, league_round, league_score
+from app.features.leagues.calendar import ensure_round
+from app.features.leagues.models import league, league_member, league_score
 from app.features.training.models import exercise, exercise_set, session_exercise, training_session
-
-
-async def ensure_round(session: AsyncSession, league_row, instant: datetime):
-    """Find/create the source week; caller must hold the league row lock."""
-    start, end = weekly_bounds(instant, league_row.timezone)
-    await session.execute(
-        insert(league_round)
-        .values(league_id=league_row.id, start_at=start, end_at=end)
-        .on_conflict_do_nothing(index_elements=["league_id", "start_at"])
-    )
-    return (
-        (
-            await session.execute(
-                sa.select(league_round).where(
-                    league_round.c.league_id == league_row.id,
-                    league_round.c.start_at == start,
-                )
-            )
-        )
-        .mappings()
-        .one()
-    )
 
 
 async def credit_completed_session(
@@ -105,7 +83,7 @@ async def credit_completed_session(
     leagues = (
         (
             await session.execute(
-                sa.select(league.c.id, league.c.timezone)
+                sa.select(league)
                 .join(league_member, league_member.c.league_id == league.c.id)
                 .where(
                     league_member.c.user_id == user_id,
@@ -121,11 +99,12 @@ async def credit_completed_session(
         .all()
     )
     for league_row in leagues:
-        start, end = weekly_bounds(source.started_at, league_row.timezone)
         submitted_at = now if now is not None else datetime.now(UTC)
-        if not (start <= submitted_at < end and source.ended_at < end):
+        if not league_row.created_at <= source.started_at <= submitted_at:
             continue
-        round_row = await ensure_round(session, league_row, source.started_at)
+        round_row = await ensure_round(session, league_row, submitted_at)
+        if not (round_row.start_at <= source.started_at and source.ended_at < round_row.end_at):
+            continue
         values = {
             "league_id": league_row.id,
             "user_id": user_id,

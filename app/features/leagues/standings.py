@@ -10,14 +10,10 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.features.accounts.models import Profile
-from app.features.leagues.errors import LeagueNotFound
+from app.features.leagues.calendar import materialize_rounds
+from app.features.leagues.errors import LeagueNotFound, LegacyLeagueUnavailable
 from app.features.leagues.models import league, league_member, league_round, league_score
 from app.features.leagues.presentation import member_picture_urls
-from app.features.leagues.scoring import ensure_round
-
-
-class LegacyLeagueUnavailable(Exception):
-    """Legacy rows require an explicit product migration, not inferred timestamps."""
 
 
 async def lock_league(session: AsyncSession, user_id: int, league_id: int):
@@ -42,16 +38,6 @@ async def lock_league(session: AsyncSession, user_id: int, league_id: int):
     if row["timezone"] is None:
         raise LegacyLeagueUnavailable
     return row
-
-
-async def materialize_rounds(session: AsyncSession, row, now: datetime):
-    """Retain empty/missed weeks, including the first partial week."""
-    instant = row["created_at"]
-    current = None
-    while instant <= now:
-        current = await ensure_round(session, row, instant)
-        instant = current["end_at"]
-    return current
 
 
 def rank_totals(members, totals):
@@ -126,6 +112,7 @@ async def round_standings(session: AsyncSession, round_row, viewer_id: int):
         "id": round_row["id"],
         "start_at": round_row["start_at"],
         "end_at": round_row["end_at"],
+        "round_frequency": round_row["round_frequency"],
         "standings": rank_totals(members, totals),
         "contributions": contributions,
     }
