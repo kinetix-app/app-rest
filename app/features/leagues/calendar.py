@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.features.leagues.errors import LegacyLeagueUnavailable
 from app.features.leagues.models import league_round
+from app.features.leagues.scoring_rules import LEGACY_SCORING_RULES, SCORING_RULE_COLUMNS
 
 RoundFrequency = Literal["weekly", "biweekly", "monthly"]
 
@@ -67,23 +68,21 @@ async def materialize_rounds(
     start = min(league.created_at, saved_rounds[0].start_at) if saved_rounds else league.created_at
     missing = []
 
-    def append_round(end: datetime, frequency: RoundFrequency) -> None:
+    def append_round(end: datetime, settings: dict) -> None:
         nonlocal start
-        missing.append(
-            dict(league_id=league.id, start_at=start, end_at=end, round_frequency=frequency)
-        )
+        missing.append(dict(league_id=league.id, start_at=start, end_at=end, **settings))
         start = end
 
+    legacy = {"round_frequency": "weekly", **LEGACY_SCORING_RULES.to_columns()}
     for saved in saved_rounds:
         # Older scoring could write a later week without first materializing missed weeks.
         while start < saved.start_at:
-            append_round(min(weekly_bounds(start, league.timezone)[1], saved.start_at), "weekly")
+            append_round(min(weekly_bounds(start, league.timezone)[1], saved.start_at), legacy)
         start = saved.end_at
 
+    configured = {name: league[name] for name in ("round_frequency", *SCORING_RULE_COLUMNS)}
     while start <= instant:
-        append_round(
-            round_end(start, league.timezone, league.round_frequency), league.round_frequency
-        )
+        append_round(round_end(start, league.timezone, league.round_frequency), configured)
     if missing:
         await session.execute(league_round.insert(), missing)
 

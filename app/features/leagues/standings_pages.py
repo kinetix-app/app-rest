@@ -7,10 +7,11 @@ from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.features.accounts.models import Profile
-from app.features.leagues.calendar import materialize_rounds
+from app.features.leagues.calendar import ensure_round, materialize_rounds
 from app.features.leagues.errors import LeagueNotFound
 from app.features.leagues.models import league_member, league_round, league_score
 from app.features.leagues.presentation import member_picture_url
+from app.features.leagues.scoring_rules import SCORING_RULE_COLUMNS, ScoringFormula, ScoringRules
 from app.features.leagues.standings import lock_league
 from app.features.leagues.standings_schemas import (
     CalculationInputs,
@@ -22,6 +23,7 @@ from app.features.leagues.standings_schemas import (
     RoundSummary,
     StandingItem,
     StandingsPage,
+    StandingsPageQuery,
 )
 
 rounds = league_round
@@ -39,7 +41,13 @@ async def get_round_catalog(session: AsyncSession, viewer_id: int, league_id: in
         current = await materialize_rounds(session, league, datetime.now(UTC))
         rows = (
             await session.execute(
-                sa.select(rounds.c.id, rounds.c.start_at, rounds.c.end_at, rounds.c.round_frequency)
+                sa.select(
+                    rounds.c.id,
+                    rounds.c.start_at,
+                    rounds.c.end_at,
+                    rounds.c.round_frequency,
+                    *(rounds.c[name] for name in SCORING_RULE_COLUMNS),
+                )
                 .where(rounds.c.league_id == league_id, rounds.c.start_at <= current.start_at)
                 .order_by(rounds.c.start_at.desc())
             )
@@ -47,7 +55,9 @@ async def get_round_catalog(session: AsyncSession, viewer_id: int, league_id: in
         return RoundCatalog(
             timezone=league.timezone,
             current_round_id=current.id,
-            rounds=[RoundSummary(**row) for row in rows],
+            rounds=[
+                RoundSummary(**row, scoring_rules=ScoringRules.from_columns(row)) for row in rows
+            ],
         )
 
 
@@ -70,7 +80,20 @@ async def _resolve_round(
     return selected_round
 
 
-def _scoped_scores(league_id: int, selected_round: RowMapping | None):
+async def _resolve_scoring_scope(
+    session: AsyncSession, league: RowMapping, query: StandingsPageQuery
+) -> tuple[RowMapping | None, ScoringFormula | None]:
+    if query.round_id is not None:
+        return await _resolve_round(session, league.id, query.round_id), None
+    if query.scoring_formula is not None:
+        return None, query.scoring_formula
+    current = await ensure_round(session, league, datetime.now(UTC))
+    return None, ScoringFormula(current.scoring_formula)
+
+
+def _scoped_scores(
+    league_id: int, selected_round: RowMapping | None, scoring_formula: ScoringFormula | None
+):
     score_members = members.alias("score_members")
     query = (
         sa.select(
@@ -96,17 +119,18 @@ def _scoped_scores(league_id: int, selected_round: RowMapping | None):
     )
     if selected_round is not None:
         return query.where(daily.c.round_id == selected_round.id)
-    return query
+    return query.where(rounds.c.scoring_formula == scoring_formula)
 
 
 def _ranking_page_query(
     league_id: int,
     selected_round: RowMapping | None,
+    scoring_formula: ScoringFormula | None,
     offset: int,
     limit: int,
 ):
     totals_query = (
-        _scoped_scores(league_id, selected_round)
+        _scoped_scores(league_id, selected_round, scoring_formula)
         .with_only_columns(daily.c.user_id, sa.func.sum(daily.c.score).label("score"))
         .group_by(daily.c.user_id)
     )
@@ -136,15 +160,16 @@ async def get_standings_page(
     session: AsyncSession,
     viewer_id: int,
     league_id: int,
-    round_id: int | None,
-    offset: int,
-    limit: int,
+    query: StandingsPageQuery,
 ) -> StandingsPage:
     async with session.begin():
-        await lock_league(session, viewer_id, league_id)
-        selected_round = await _resolve_round(session, league_id, round_id)
+        league = await lock_league(session, viewer_id, league_id)
+        selected_round, formula = await _resolve_scoring_scope(session, league, query)
+        offset, limit = query.offset, query.limit
         rows = (
-            await session.execute(_ranking_page_query(league_id, selected_round, offset, limit))
+            await session.execute(
+                _ranking_page_query(league_id, selected_round, formula, offset, limit)
+            )
         ).all()
         return StandingsPage(
             items=[
@@ -182,13 +207,7 @@ def _score_item(row: RowMapping, *, owner: bool) -> MemberScoreItem:
         ended_at=row.ended_at,
     )
     if owner:
-        entry.calculation = CalculationInputs(
-            session_id=row.session_id,
-            volume_kg_reps=str(row.volume_kg_reps),
-            duration_us=str(row.duration_us),
-            body_weight_kg=str(row.body_weight_kg),
-            formula_version=row.formula_version,
-        )
+        entry.calculation = CalculationInputs.from_score(row)
     return entry
 
 
@@ -196,22 +215,21 @@ async def get_contributions_page(
     session: AsyncSession,
     viewer_id: int,
     league_id: int,
-    round_id: int | None,
-    offset: int,
-    limit: int,
+    query: StandingsPageQuery,
 ) -> ContributionsPage:
     async with session.begin():
-        await lock_league(session, viewer_id, league_id)
-        selected_round = await _resolve_round(session, league_id, round_id)
+        league = await lock_league(session, viewer_id, league_id)
+        selected_round, formula = await _resolve_scoring_scope(session, league, query)
+        offset, limit = query.offset, query.limit
         # Only the viewer's private calculation columns are read into the application.
         calculation = [
             sa.case((daily.c.user_id == viewer_id, column)).label(column.key)
             for column in _CALCULATION_COLUMNS
         ]
         page = (
-            _scoped_scores(league_id, selected_round)
+            _scoped_scores(league_id, selected_round, formula)
             .add_columns(*calculation)
-            .order_by(daily.c.local_day.desc(), daily.c.user_id)
+            .order_by(daily.c.local_day.desc(), daily.c.user_id, daily.c.session_id)
             .offset(offset)
             .limit(limit + 1)
             .subquery()
@@ -223,7 +241,7 @@ async def get_contributions_page(
                         page, Profile.display_name, Profile.picture_blob_name, Profile.picture_url
                     )
                     .outerjoin(Profile, Profile.user_id == page.c.user_id)
-                    .order_by(page.c.local_day.desc(), page.c.user_id)
+                    .order_by(page.c.local_day.desc(), page.c.user_id, page.c.session_id)
                 )
             )
             .mappings()
@@ -253,6 +271,7 @@ async def get_score_history(
     league_id: int,
     member_id: int,
     before: date | None,
+    before_session_id: int | None,
     limit: int,
 ) -> MemberScoreHistory:
     async with session.begin():
@@ -281,13 +300,28 @@ async def get_score_history(
         if owner:
             query = query.add_columns(*_CALCULATION_COLUMNS)
         if before is not None:
-            query = query.where(daily.c.local_day < before)
+            if before_session_id is None:
+                query = query.where(daily.c.local_day < before)
+            else:
+                query = query.where(
+                    sa.tuple_(daily.c.local_day, daily.c.session_id)
+                    < sa.tuple_(before, before_session_id)
+                )
         rows = (
-            (await session.execute(query.order_by(daily.c.local_day.desc()).limit(limit + 1)))
+            (
+                await session.execute(
+                    query.order_by(daily.c.local_day.desc(), daily.c.session_id.desc()).limit(
+                        limit + 1
+                    )
+                )
+            )
             .mappings()
             .all()
         )
         items = [_score_item(row, owner=owner) for row in rows[:limit]]
+        cursor = items[-1] if len(rows) > limit else None
         return MemberScoreHistory(
-            items=items, next_before=items[-1].local_day if len(rows) > limit else None
+            items=items,
+            next_before=cursor.local_day if cursor else None,
+            next_before_session_id=cursor.session_id if cursor else None,
         )

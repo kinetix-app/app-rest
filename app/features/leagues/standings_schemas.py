@@ -1,17 +1,27 @@
 """League standings and member score history page payloads."""
 
+from collections.abc import Mapping
 from datetime import date, datetime
+from typing import Self
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.features.leagues.calendar import RoundFrequency
+from app.features.leagues.scoring_rules import ScoringFormula, ScoringRules
 
 
 class StandingsPageQuery(BaseModel):
     model_config = ConfigDict(extra="forbid")
     round_id: int | None = Field(default=None, gt=0, le=2**63 - 1)
+    scoring_formula: ScoringFormula | None = None
     offset: int = Field(default=0, ge=0, le=2**53 - 1)
     limit: int = Field(default=20, ge=1, le=50)
+
+    @model_validator(mode="after")
+    def individual_or_cumulative(self) -> Self:
+        if self.round_id is not None and self.scoring_formula is not None:
+            raise ValueError("Choose either round_id or scoring_formula")
+        return self
 
 
 class RoundSummary(BaseModel):
@@ -19,6 +29,7 @@ class RoundSummary(BaseModel):
     start_at: datetime
     end_at: datetime
     round_frequency: RoundFrequency
+    scoring_rules: ScoringRules
 
 
 class RoundCatalog(BaseModel):
@@ -42,10 +53,22 @@ class StandingsPage(BaseModel):
 
 class CalculationInputs(BaseModel):
     session_id: int
-    volume_kg_reps: str
+    volume_kg_reps: str | None
     duration_us: str
-    body_weight_kg: str
+    body_weight_kg: str | None
     formula_version: str
+
+    @classmethod
+    def from_score(cls, score: Mapping[str, object]) -> Self:
+        volume = score["volume_kg_reps"]
+        weight = score["body_weight_kg"]
+        return cls(
+            session_id=score["session_id"],
+            volume_kg_reps=str(volume) if volume is not None else None,
+            duration_us=str(score["duration_us"]),
+            body_weight_kg=str(weight) if weight is not None else None,
+            formula_version=score["formula_version"],
+        )
 
 
 class MemberScoreItem(BaseModel):
@@ -62,6 +85,7 @@ class MemberScoreItem(BaseModel):
 class MemberScoreHistory(BaseModel):
     items: list[MemberScoreItem]
     next_before: date | None
+    next_before_session_id: int | None
 
 
 class ContributionItem(MemberScoreItem):

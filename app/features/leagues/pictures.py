@@ -21,6 +21,7 @@ from app.features.leagues.schemas import (
     LeagueCreated,
     LeagueDetail,
 )
+from app.features.leagues.scoring_rules import SCORING_RULE_COLUMNS
 from app.features.leagues.service import (
     create_league,
     get_league,
@@ -29,6 +30,7 @@ from app.features.leagues.service import (
 )
 
 _STORAGE_ERRORS = (AzureError, TimeoutError, OSError, ValueError)
+_COMPETITION_FIELDS = {"round_frequency", *SCORING_RULE_COLUMNS}
 
 
 def _prefix(league_id: int) -> str:
@@ -67,10 +69,11 @@ async def _save_settings(
     session: AsyncSession, user_id: int, league_id: int, values: dict
 ) -> tuple[LeagueDetail, str | None]:
     async with session.begin():
+        competition_fields = _COMPETITION_FIELDS.intersection(values)
         settings = await require_league_admin(
-            session, user_id, league_id, lock=True, creator_only="round_frequency" in values
+            session, user_id, league_id, lock=True, creator_only=bool(competition_fields)
         )
-        if values.get("round_frequency", settings.round_frequency) != settings.round_frequency:
+        if any(values[field] != settings[field] for field in competition_fields):
             if settings.timezone is None:
                 raise LegacyLeagueUnavailable
             # Freeze every round through this instant before publishing the next settings.
@@ -133,7 +136,7 @@ async def _save_with_picture(
 ) -> LeagueDetail:
     async with session.begin():
         await require_league_admin(
-            session, user_id, league_id, creator_only="round_frequency" in values
+            session, user_id, league_id, creator_only=not _COMPETITION_FIELDS.isdisjoint(values)
         )
     name = await _upload_new_picture(storage, league_id, data, content_type)
     try:
@@ -177,7 +180,9 @@ async def update_configuration(
     image: bytes | None,
     content_type: str | None,
 ) -> LeagueDetail:
-    values = data.model_dump(exclude={"remove_picture"}, exclude_unset=True)
+    values = data.model_dump(exclude={"remove_picture", "scoring_rules"}, exclude_unset=True)
+    if "scoring_rules" in data.model_fields_set:
+        values.update(data.scoring_rules.to_columns())
     if image is not None:
         return await _save_with_picture(
             session, user_id, league_id, storage, image, content_type, values

@@ -390,7 +390,13 @@ CREATE TABLE league (
     picture_blob_name TEXT,
     description TEXT,
     -- Values: weekly, biweekly, monthly. Applies to the next round.
-    round_frequency VARCHAR(16) DEFAULT 'weekly' NOT NULL
+    round_frequency VARCHAR(16) DEFAULT 'weekly' NOT NULL,
+    -- Values: gym_volume, workout_count, training_minutes.
+    scoring_formula VARCHAR(32) DEFAULT 'gym_volume' NOT NULL,
+    -- Values: 0, 10, 20, 30; 0 means no minimum.
+    minimum_workout_minutes SMALLINT DEFAULT 0 NOT NULL,
+    -- Values: 1, 2, 3, NULL; NULL means unlimited.
+    daily_workout_limit SMALLINT DEFAULT 1
 );
 
 -- Timezone-aware round boundaries preserve active round and result identities.
@@ -401,6 +407,10 @@ CREATE TABLE league_round (
     end_at TIMESTAMP WITH TIME ZONE NOT NULL,
     -- Values: weekly, biweekly, monthly. Frozen for this round.
     round_frequency VARCHAR(16) DEFAULT 'weekly' NOT NULL,
+    -- The scoring formula and limits active for the round.
+    scoring_formula VARCHAR(32) DEFAULT 'gym_volume' NOT NULL,
+    minimum_workout_minutes SMALLINT DEFAULT 0 NOT NULL,
+    daily_workout_limit SMALLINT DEFAULT 1,
     UNIQUE (league_id, start_at),
     UNIQUE (league_id, id)
 );
@@ -434,7 +444,7 @@ CREATE TABLE league_invitation (
     expires_at TIMESTAMP WITH TIME ZONE NOT NULL
 );
 
--- One winner per member and league-local start date with source provenance.
+-- One credit per league and source session; the round controls the local-day cap.
 CREATE TABLE league_score (
     league_id BIGINT NOT NULL,
     user_id BIGINT NOT NULL,
@@ -442,13 +452,14 @@ CREATE TABLE league_score (
     score NUMERIC(40,0) NOT NULL,
     local_day DATE NOT NULL,
     session_id BIGINT NOT NULL,
-    volume_kg_reps NUMERIC(40,6) NOT NULL,
+    volume_kg_reps NUMERIC(40,6),
     duration_us BIGINT NOT NULL,
-    body_weight_kg NUMERIC(10,6) NOT NULL,
+    body_weight_kg NUMERIC(10,6),
     ended_at TIMESTAMP WITH TIME ZONE NOT NULL,
     formula_version VARCHAR(100) NOT NULL,
-    PRIMARY KEY (league_id, user_id, local_day),
+    PRIMARY KEY (league_id, session_id),
     FOREIGN KEY (user_id, league_id) REFERENCES league_member (user_id, league_id),
     FOREIGN KEY (league_id, round_id) REFERENCES league_round (league_id, id),
     FOREIGN KEY (session_id, user_id) REFERENCES training_session (id, user_id)
 );
+CREATE INDEX ix_league_score_member_day ON league_score (league_id, user_id, local_day, session_id);

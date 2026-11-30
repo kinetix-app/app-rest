@@ -60,7 +60,13 @@ async def test_ranked_pages_and_member_history_keep_round_and_privacy(league_api
         catalog["current_round_id"],
         prior.id,
     ]
-    assert set(catalog["rounds"][0]) == {"id", "start_at", "end_at", "round_frequency"}
+    assert set(catalog["rounds"][0]) == {
+        "id",
+        "start_at",
+        "end_at",
+        "round_frequency",
+        "scoring_rules",
+    }
     assert (await client.get(path + "/standings/rounds", auth=eve)).status_code == 404
 
     async def get_page(**params):

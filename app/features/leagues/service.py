@@ -31,6 +31,7 @@ from app.features.leagues.schemas import (
     LeaguePatch,
     Role,
 )
+from app.features.leagues.scoring_rules import SCORING_RULE_COLUMNS, ScoringRules
 
 
 async def create_league(
@@ -41,7 +42,11 @@ async def create_league(
     reserved_id: int | None = None,
     picture_blob_name: str | None = None,
 ) -> LeagueCreated:
-    values = data.model_dump() | {"created_by": user_id, "picture_blob_name": picture_blob_name}
+    values = (
+        data.model_dump(exclude={"scoring_rules"})
+        | data.scoring_rules.to_columns()
+        | {"created_by": user_id, "picture_blob_name": picture_blob_name}
+    )
     if reserved_id is not None:
         values["id"] = reserved_id
     try:
@@ -57,6 +62,7 @@ async def create_league(
                         league.c.timezone,
                         league.c.round_frequency,
                         league.c.created_at,
+                        *(league.c[name] for name in SCORING_RULE_COLUMNS),
                     )
                 )
             )
@@ -69,7 +75,10 @@ async def create_league(
             )
         )
         result = LeagueCreated(
-            **row, role="admin", picture_url=picture_url(row.id, picture_blob_name)
+            **row,
+            role="admin",
+            picture_url=picture_url(row.id, picture_blob_name),
+            scoring_rules=ScoringRules.from_columns(row),
         )
         await session.commit()
         return result
@@ -92,6 +101,7 @@ async def get_league(session: AsyncSession, user_id: int, league_id: int) -> Lea
                     league.c.picture_blob_name,
                     league.c.created_by.label("creator_id"),
                     league_member.c.role,
+                    *(league.c[name] for name in SCORING_RULE_COLUMNS),
                 )
                 .join(league_member, league_member.c.league_id == league.c.id)
                 .where(league.c.id == league_id, league_member.c.user_id == user_id)
@@ -120,6 +130,7 @@ async def get_league(session: AsyncSession, user_id: int, league_id: int) -> Lea
     return LeagueDetail(
         **row,
         picture_url=picture_url(row.id, row.picture_blob_name),
+        scoring_rules=ScoringRules.from_columns(row),
         members=[
             LeagueMember(
                 **{

@@ -7,6 +7,34 @@ from app.db.base import Base
 USER_ID_REFERENCE = "users.id"
 LEAGUE_ID_REFERENCE = "league.id"
 ROUND_FREQUENCY_COMMENT = "Values: weekly, biweekly, monthly"
+SCORING_FORMULA_COMMENT = "Values: gym_volume, workout_count, training_minutes"
+
+
+def _scoring_rule_columns():
+    return (
+        sa.Column(
+            "scoring_formula",
+            sa.String(32),
+            nullable=False,
+            server_default="gym_volume",
+            comment=SCORING_FORMULA_COMMENT,
+        ),
+        sa.Column(
+            "minimum_workout_minutes",
+            sa.SmallInteger(),
+            nullable=False,
+            server_default=sa.text("0"),
+            comment="Values: 0, 10, 20, 30; 0 means no minimum",
+        ),
+        sa.Column(
+            "daily_workout_limit",
+            sa.SmallInteger(),
+            nullable=True,
+            server_default=sa.text("1"),
+            comment="Values: 1, 2, 3, NULL; NULL means unlimited",
+        ),
+    )
+
 
 league = sa.Table(
     "league",
@@ -27,6 +55,7 @@ league = sa.Table(
         "created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()
     ),
     sa.Column("created_by", sa.BigInteger(), sa.ForeignKey(USER_ID_REFERENCE), nullable=False),
+    *_scoring_rule_columns(),
 )
 
 league_member = sa.Table(
@@ -55,20 +84,21 @@ league_round = sa.Table(
     ),
     sa.UniqueConstraint("league_id", "start_at"),
     sa.UniqueConstraint("league_id", "id", name="uq_league_round_league_id_id"),
+    *_scoring_rule_columns(),
 )
 
 league_score = sa.Table(
     "league_score",
     Base.metadata,
     sa.Column("league_id", sa.BigInteger, primary_key=True),
-    sa.Column("user_id", sa.BigInteger, primary_key=True),
-    sa.Column("local_day", sa.Date, primary_key=True),
+    sa.Column("user_id", sa.BigInteger, nullable=False),
+    sa.Column("local_day", sa.Date, nullable=False),
     sa.Column("round_id", sa.BigInteger, nullable=False),
-    sa.Column("session_id", sa.BigInteger, nullable=False),
+    sa.Column("session_id", sa.BigInteger, primary_key=True),
     sa.Column("score", sa.Numeric(40, 0), nullable=False),
-    sa.Column("volume_kg_reps", sa.Numeric(40, 6), nullable=False),
+    sa.Column("volume_kg_reps", sa.Numeric(40, 6), nullable=True),
     sa.Column("duration_us", sa.BigInteger, nullable=False),
-    sa.Column("body_weight_kg", sa.Numeric(10, 6), nullable=False),
+    sa.Column("body_weight_kg", sa.Numeric(10, 6), nullable=True),
     sa.Column("ended_at", sa.DateTime(timezone=True), nullable=False),
     sa.Column("formula_version", sa.String(100), nullable=False),
     sa.ForeignKeyConstraint(
@@ -80,6 +110,7 @@ league_score = sa.Table(
     sa.ForeignKeyConstraint(
         ["session_id", "user_id"], ["training_session.id", "training_session.user_id"]
     ),
+    sa.Index("ix_league_score_member_day", "league_id", "user_id", "local_day", "session_id"),
 )
 
 league_invitation = sa.Table(

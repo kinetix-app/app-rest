@@ -14,6 +14,7 @@ from pydantic import (
 )
 
 from app.features.leagues.calendar import RoundFrequency
+from app.features.leagues.scoring_rules import LEGACY_SCORING_RULES, ScoringRules
 
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 Description = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
@@ -26,6 +27,7 @@ class LeagueCreate(BaseModel):
     description: Description | None = None
     timezone: Annotated[str, StringConstraints(min_length=1, max_length=100)]
     round_frequency: RoundFrequency = "weekly"
+    scoring_rules: ScoringRules = LEGACY_SCORING_RULES
 
     @field_validator("timezone")
     @classmethod
@@ -60,6 +62,7 @@ class LeagueConfiguration(BaseModel):
     description: Description | None
     remove_picture: bool = Field(default=False, strict=True)
     round_frequency: RoundFrequency = "weekly"
+    scoring_rules: ScoringRules = LEGACY_SCORING_RULES
 
 
 class LeagueSummary(BaseModel):
@@ -79,6 +82,7 @@ class LeagueCreated(LeagueSummary):
     description: str | None = None
     created_at: datetime
     round_frequency: RoundFrequency
+    scoring_rules: ScoringRules
 
 
 class LeagueMember(BaseModel):
