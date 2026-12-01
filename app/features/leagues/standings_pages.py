@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.features.accounts.models import Profile
 from app.features.leagues.calendar import ensure_round, materialize_rounds
 from app.features.leagues.errors import LeagueNotFound
+from app.features.leagues.membership import participated_in_round
 from app.features.leagues.models import league_member, league_round, league_score
 from app.features.leagues.presentation import member_picture_url
 from app.features.leagues.scoring_rules import SCORING_RULE_COLUMNS, ScoringFormula, ScoringRules
@@ -136,7 +137,9 @@ def _ranking_page_query(
     )
     candidates = sa.select(members.c.user_id).where(members.c.league_id == league_id)
     if selected_round is not None:
-        candidates = candidates.where(members.c.joined_at < selected_round.end_at)
+        candidates = candidates.where(
+            participated_in_round(selected_round.start_at, selected_round.end_at)
+        )
     totals = totals_query.subquery()
     score = sa.func.coalesce(totals.c.score, 0)
     ranked = (

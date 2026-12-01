@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.features.accounts.models import Profile
 from app.features.leagues.calendar import materialize_rounds
 from app.features.leagues.errors import LeagueNotFound, LegacyLeagueUnavailable
+from app.features.leagues.membership import active_membership, participated_in_round
 from app.features.leagues.models import league, league_member, league_round, league_score
 from app.features.leagues.presentation import member_picture_urls
 from app.features.leagues.scoring_rules import ScoringRules
@@ -26,7 +27,9 @@ async def lock_league(session: AsyncSession, user_id: int, league_id: int):
                 .where(
                     league.c.id == league_id,
                     sa.exists().where(
-                        league_member.c.league_id == league_id, league_member.c.user_id == user_id
+                        league_member.c.league_id == league_id,
+                        league_member.c.user_id == user_id,
+                        active_membership(),
                     ),
                 )
                 .with_for_update()
@@ -35,7 +38,15 @@ async def lock_league(session: AsyncSession, user_id: int, league_id: int):
         .mappings()
         .one_or_none()
     )
-    if row is None:
+    if row is None or not await session.scalar(
+        sa.select(
+            sa.exists().where(
+                league_member.c.league_id == league_id,
+                league_member.c.user_id == user_id,
+                active_membership(),
+            )
+        )
+    ):
         raise LeagueNotFound
     if row["timezone"] is None:
         raise LegacyLeagueUnavailable
@@ -73,7 +84,7 @@ async def round_standings(session: AsyncSession, round_row, viewer_id: int):
                 .outerjoin(Profile, Profile.user_id == league_member.c.user_id)
                 .where(
                     league_member.c.league_id == round_row["league_id"],
-                    league_member.c.joined_at < round_row["end_at"],
+                    participated_in_round(round_row["start_at"], round_row["end_at"]),
                 )
             )
         )

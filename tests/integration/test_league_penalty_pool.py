@@ -1,5 +1,6 @@
 """Private penalty-pool edits take effect at the next round boundary."""
 
+import json
 from datetime import datetime
 
 import httpx
@@ -8,6 +9,34 @@ import pytest
 from tests.integration.test_league_membership import league_api  # noqa: F401
 
 pytestmark = [pytest.mark.integration, pytest.mark.anyio]
+
+
+@pytest.mark.parametrize("multipart", [False, True])
+async def test_create_persists_penalties_for_the_first_round(league_api, multipart):  # noqa: F811
+    client, _ = league_api
+    owner = httpx.BasicAuth("alice", "password")
+
+    async def create(penalties):
+        payload = {"name": "Initial penalties", "timezone": "UTC", "penalties": penalties}
+        if multipart:
+            return await client.post(
+                "/api/v1/leagues/configuration",
+                auth=owner,
+                files={"data": (None, json.dumps(payload))},
+            )
+        return await client.post("/api/v1/leagues", auth=owner, json=payload)
+
+    assert (await create([" Warm-up ", "warm-UP"])).status_code == 422
+    assert (await client.get("/api/v1/leagues", auth=owner)).json() == []
+    created = await create([" Warm-up "])
+    assert created.status_code == 201
+    league_id = created.json()["id"]
+    pool = await client.get(f"/api/v1/leagues/{league_id}/penalty-pool", auth=owner)
+    assert pool.json() == {
+        "active_penalties": ["Warm-up"],
+        "configured_penalties": ["Warm-up"],
+        "takes_effect_at": None,
+    }
 
 
 async def test_admin_schedules_pool_without_changing_active_or_previous_round(

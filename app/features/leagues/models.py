@@ -68,6 +68,27 @@ league_member = sa.Table(
     sa.Column("role", sa.String(16), nullable=True, comment="Values: admin, member"),
 )
 
+league_membership_absence = sa.Table(
+    "league_membership_absence",
+    Base.metadata,
+    sa.Column("league_id", sa.BigInteger, primary_key=True),
+    sa.Column("user_id", sa.BigInteger, primary_key=True),
+    sa.Column("left_at", sa.DateTime(timezone=True), primary_key=True),
+    sa.Column("rejoined_at", sa.DateTime(timezone=True), nullable=True),
+    sa.ForeignKeyConstraint(
+        ["user_id", "league_id"], ["league_member.user_id", "league_member.league_id"]
+    ),
+    sa.CheckConstraint("rejoined_at >= left_at", name="chronological"),
+)
+sa.Index(
+    "uq_league_membership_absence_open",
+    league_membership_absence.c.league_id,
+    league_membership_absence.c.user_id,
+    unique=True,
+    postgresql_where=league_membership_absence.c.rejoined_at.is_(None),
+)
+
+
 league_round = sa.Table(
     "league_round",
     Base.metadata,
@@ -119,4 +140,13 @@ league_invitation = sa.Table(
     sa.Column("token_hash", sa.String(64), primary_key=True),
     sa.Column("league_id", sa.BigInteger(), sa.ForeignKey(LEAGUE_ID_REFERENCE), nullable=False),
     sa.Column("expires_at", sa.DateTime(timezone=True), nullable=False),
+)
+
+
+league_penalty_pool = sa.Table(
+    "league_penalty_pool",
+    Base.metadata,
+    sa.Column("league_id", sa.BigInteger, sa.ForeignKey(LEAGUE_ID_REFERENCE), primary_key=True),
+    sa.Column("effective_at", sa.DateTime(timezone=True), primary_key=True),
+    sa.Column("penalties", sa.ARRAY(sa.Text), nullable=False),
 )

@@ -19,7 +19,14 @@ from app.features.leagues.errors import (
     LeagueRoleChangeForbidden,
 )
 from app.features.leagues.listing import list_leagues as list_leagues
-from app.features.leagues.models import league, league_invitation, league_member
+from app.features.leagues.membership import active_membership
+from app.features.leagues.models import (
+    league,
+    league_invitation,
+    league_member,
+    league_membership_absence,
+    league_penalty_pool,
+)
 from app.features.leagues.presentation import member_picture_url, picture_url
 from app.features.leagues.schemas import (
     InvitationCreated,
@@ -43,7 +50,7 @@ async def create_league(
     picture_blob_name: str | None = None,
 ) -> LeagueCreated:
     values = (
-        data.model_dump(exclude={"scoring_rules"})
+        data.model_dump(exclude={"scoring_rules", "penalties"})
         | data.scoring_rules.to_columns()
         | {"created_by": user_id, "picture_blob_name": picture_blob_name}
     )
@@ -74,6 +81,12 @@ async def create_league(
                 league_id=row.id, user_id=user_id, role="admin", joined_at=datetime.now(UTC)
             )
         )
+        if data.penalties:
+            await session.execute(
+                league_penalty_pool.insert().values(
+                    league_id=row.id, effective_at=row.created_at, penalties=data.penalties
+                )
+            )
         result = LeagueCreated(
             **row,
             role="admin",
@@ -104,7 +117,11 @@ async def get_league(session: AsyncSession, user_id: int, league_id: int) -> Lea
                     *(league.c[name] for name in SCORING_RULE_COLUMNS),
                 )
                 .join(league_member, league_member.c.league_id == league.c.id)
-                .where(league.c.id == league_id, league_member.c.user_id == user_id)
+                .where(
+                    league.c.id == league_id,
+                    league_member.c.user_id == user_id,
+                    active_membership(),
+                )
             )
         )
         .mappings()
@@ -123,7 +140,7 @@ async def get_league(session: AsyncSession, user_id: int, league_id: int) -> Lea
                 league_member.c.joined_at,
             )
             .outerjoin(Profile, Profile.user_id == league_member.c.user_id)
-            .where(league_member.c.league_id == league_id)
+            .where(league_member.c.league_id == league_id, active_membership())
             .order_by(league_member.c.user_id)
         )
     ).mappings()
@@ -154,7 +171,9 @@ async def require_league_admin(
     creator_only: bool = False,
 ) -> RowMapping:
     membership = sa.select(league_member.c.role).where(
-        league_member.c.league_id == league_id, league_member.c.user_id == user_id
+        league_member.c.league_id == league_id,
+        league_member.c.user_id == user_id,
+        active_membership(),
     )
     query = sa.select(league).where(league.c.id == league_id, membership.exists())
     if lock:
@@ -203,7 +222,11 @@ async def update_member_role(
                 sa.select(league.c.created_by)
                 .select_from(league_member)
                 .join(league, league.c.id == league_member.c.league_id)
-                .where(league_member.c.league_id == league_id, league_member.c.user_id == member_id)
+                .where(
+                    league_member.c.league_id == league_id,
+                    league_member.c.user_id == member_id,
+                    active_membership(),
+                )
                 .with_for_update(of=league_member)
             )
         ).one_or_none()
@@ -225,17 +248,7 @@ async def create_invitation(
     session: AsyncSession, user_id: int, league_id: int
 ) -> InvitationCreated:
     try:
-        role = (
-            await session.execute(
-                sa.select(league_member.c.role).where(
-                    league_member.c.league_id == league_id, league_member.c.user_id == user_id
-                )
-            )
-        ).one_or_none()
-        if role is None:
-            raise LeagueNotFound
-        if role.role != "admin":
-            raise LeagueForbidden
+        await require_league_admin(session, user_id, league_id, lock=True)
         token = secrets.token_urlsafe(32)
         expires_at = datetime.now(UTC) + timedelta(hours=48)
         await session.execute(
@@ -290,7 +303,7 @@ async def preview_invitation(session: AsyncSession, user_id: int, token: str) ->
                 sa.func.count().filter(league_member.c.user_id == user_id).label("viewer_count"),
             )
             .select_from(league_member)
-            .where(league_member.c.league_id == row.league_id)
+            .where(league_member.c.league_id == row.league_id, active_membership())
         )
     ).one()
     return InvitationPreview(
@@ -304,15 +317,33 @@ async def preview_invitation(session: AsyncSession, user_id: int, token: str) ->
 async def accept_invitation(session: AsyncSession, user_id: int, token: str) -> LeagueDetail:
     try:
         invitation = await invitation_record(session, token)
+        locked = await session.scalar(
+            sa.select(league.c.id).where(league.c.id == invitation.league_id).with_for_update()
+        )
+        if locked is None:
+            raise InvitationNotFound
+        # The invitation may have expired while waiting for the league lock.
+        if invitation.expires_at <= datetime.now(UTC):
+            raise InvitationExpired
+        now = datetime.now(UTC)
         await session.execute(
             insert(league_member)
             .values(
                 league_id=invitation.league_id,
                 user_id=user_id,
                 role="member",
-                joined_at=datetime.now(UTC),
+                joined_at=now,
             )
             .on_conflict_do_nothing(index_elements=["user_id", "league_id"])
+        )
+        await session.execute(
+            league_membership_absence.update()
+            .where(
+                league_membership_absence.c.league_id == invitation.league_id,
+                league_membership_absence.c.user_id == user_id,
+                league_membership_absence.c.rejoined_at.is_(None),
+            )
+            .values(rejoined_at=now)
         )
         result = await get_league(session, user_id, invitation.league_id)
         await session.commit()

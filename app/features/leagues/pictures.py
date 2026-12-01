@@ -14,6 +14,7 @@ from app.features.accounts.pictures import MAX_PICTURE_BYTES as MAX_PICTURE_BYTE
 from app.features.accounts.pictures import normalize_picture
 from app.features.leagues.calendar import materialize_rounds
 from app.features.leagues.errors import LeagueNotFound, LegacyLeagueUnavailable
+from app.features.leagues.membership import active_membership
 from app.features.leagues.models import league, league_member
 from app.features.leagues.schemas import (
     LeagueConfiguration,
@@ -47,7 +48,9 @@ async def _member_picture(session: AsyncSession, user_id: int, league_id: int) -
         await session.execute(
             sa.select(league.c.picture_blob_name)
             .join(league_member, league_member.c.league_id == league.c.id)
-            .where(league.c.id == league_id, league_member.c.user_id == user_id)
+            .where(
+                league.c.id == league_id, league_member.c.user_id == user_id, active_membership()
+            )
         )
     ).one_or_none()
     if row is None:
@@ -55,7 +58,9 @@ async def _member_picture(session: AsyncSession, user_id: int, league_id: int) -
     return row.picture_blob_name
 
 
-async def _cleanup(storage: BlobStorage | None, name: str | None, league_id: int) -> None:
+async def cleanup_league_picture(
+    storage: BlobStorage | None, name: str | None, league_id: int
+) -> None:
     if storage is None or name is None or not name.startswith(_prefix(league_id)):
         return
     try:
@@ -92,7 +97,7 @@ async def _upload_new_picture(
     try:
         await storage.upload_profile_picture(name, normalized)
     except BaseException as error:
-        await _cleanup(storage, name, league_id)
+        await cleanup_league_picture(storage, name, league_id)
         if isinstance(error, _STORAGE_ERRORS):
             raise PictureStorageUnavailable from None
         raise
@@ -121,7 +126,7 @@ async def create_with_picture(
         )
     except BaseException:
         await session.rollback()
-        await _cleanup(storage, name, league_id)
+        await cleanup_league_picture(storage, name, league_id)
         raise
 
 
@@ -144,9 +149,9 @@ async def _save_with_picture(
             session, user_id, league_id, values | {"picture_blob_name": name}
         )
     except BaseException:
-        await _cleanup(storage, name, league_id)
+        await cleanup_league_picture(storage, name, league_id)
         raise
-    await _cleanup(storage, previous, league_id)
+    await cleanup_league_picture(storage, previous, league_id)
     return result
 
 
@@ -167,7 +172,7 @@ async def remove_picture(
     result, previous = await _save_settings(
         session, user_id, league_id, {"picture_blob_name": None}
     )
-    await _cleanup(storage, previous, league_id)
+    await cleanup_league_picture(storage, previous, league_id)
     return result
 
 
@@ -191,7 +196,7 @@ async def update_configuration(
         values["picture_blob_name"] = None
     result, previous = await _save_settings(session, user_id, league_id, values)
     if data.remove_picture:
-        await _cleanup(storage, previous, league_id)
+        await cleanup_league_picture(storage, previous, league_id)
     return result
 
 

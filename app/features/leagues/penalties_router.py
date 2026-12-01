@@ -5,8 +5,9 @@ from fastapi import APIRouter, HTTPException
 from app.core.auth.dependencies import CurrentUser
 from app.db.session import DatabaseSession
 from app.features.leagues.errors import LeagueForbidden, LeagueNotFound, LegacyLeagueUnavailable
-from app.features.leagues.penalties import PenaltyPoolUpdate, PenaltyPoolView, read_pool, save_pool
+from app.features.leagues.penalties import PenaltyPoolView, read_pool, save_pool
 from app.features.leagues.router import LeagueId
+from app.features.leagues.schemas import PenaltyPoolUpdate
 
 router = APIRouter(prefix="/leagues", tags=["leagues"])
 

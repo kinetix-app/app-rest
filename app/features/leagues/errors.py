@@ -27,3 +27,7 @@ class InvitationNotFound(Exception):
 
 class InvitationExpired(Exception):
     pass
+
+
+class LastLeagueAdmin(Exception):
+    """Leaving would leave the league without an administrator."""

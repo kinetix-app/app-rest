@@ -13,8 +13,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.anyio]
 
 async def test_spin_reveals_same_round_choice_after_retry_edits_and_acknowledgement(league_api):  # noqa: F811
     from app.features.leagues.calendar import weekly_bounds
-    from app.features.leagues.models import league, league_member
-    from app.features.leagues.penalties import league_penalty_pool
+    from app.features.leagues.models import league, league_member, league_penalty_pool
 
     client, sessions = league_api
     alice, bob, outsider = (httpx.BasicAuth(name, "password") for name in ("alice", "bob", "eve"))

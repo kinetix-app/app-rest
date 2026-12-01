@@ -18,6 +18,7 @@ from app.features.leagues.calculation import (
     local_day,
 )
 from app.features.leagues.calendar import ensure_round
+from app.features.leagues.membership import absent_during_workout, active_membership
 from app.features.leagues.models import league, league_member, league_score
 from app.features.leagues.scoring_rules import (
     FORMULA_VERSIONS,
@@ -97,6 +98,7 @@ async def credit_completed_session(
                     league_member.c.user_id == user_id,
                     league_member.c.joined_at.is_not(None),
                     league_member.c.joined_at <= source.started_at,
+                    active_membership(),
                     league.c.timezone.is_not(None),
                 )
                 .order_by(league.c.id)
@@ -109,6 +111,21 @@ async def credit_completed_session(
     for league_row in leagues:
         submitted_at = now if now is not None else datetime.now(UTC)
         if not league_row.created_at <= source.started_at <= submitted_at:
+            continue
+        # Recheck after acquiring the league lock because departure uses the same lock.
+        eligible = await session.scalar(
+            sa.select(
+                sa.exists().where(
+                    league_member.c.league_id == league_row.id,
+                    league_member.c.user_id == user_id,
+                    active_membership(),
+                    ~absent_during_workout(
+                        league_row.id, user_id, source.started_at, source.ended_at
+                    ),
+                )
+            )
+        )
+        if not eligible:
             continue
         round_row = await ensure_round(session, league_row, submitted_at)
         if not (round_row.start_at <= source.started_at and source.ended_at < round_row.end_at):

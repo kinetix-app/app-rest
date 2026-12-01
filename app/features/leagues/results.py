@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.features.leagues.calendar import materialize_rounds
 from app.features.leagues.errors import LeagueNotFound
+from app.features.leagues.membership import eligible_at_close
 from app.features.leagues.models import league_member, league_round
 from app.features.leagues.penalties import penalties_at
 from app.features.leagues.presentation import member_picture_urls
@@ -39,10 +40,24 @@ async def close_rounds(session: AsyncSession, row, now: datetime):
     for period in rounds:
         detail = await round_standings(session, period, 0)
         standings = detail["standings"]
-        minimum = min((int(member["score"]) for member in standings), default=0)
+        eligible = set(
+            await session.scalars(
+                sa.select(league_member.c.user_id).where(
+                    league_member.c.league_id == row.id,
+                    league_member.c.joined_at < period.end_at,
+                    eligible_at_close(row.id, league_member.c.user_id, period.end_at),
+                )
+            )
+        )
+        scores = {
+            member["user_id"]: int(member["score"])
+            for member in standings
+            if member["user_id"] in eligible
+        }
+        minimum = min(scores.values(), default=0)
         losers = (
-            [member["user_id"] for member in standings if int(member["score"]) == minimum]
-            if len(standings) >= 2
+            [user_id for user_id, score in scores.items() if score == minimum]
+            if len(scores) >= 2
             else []
         )
         snapshot = {
@@ -85,6 +100,7 @@ async def pending_results(session: AsyncSession, user_id: int, league_id: int, n
                 .where(
                     league_result.c.league_id == league_id,
                     league_round.c.end_at > member["joined_at"],
+                    eligible_at_close(league_id, user_id, league_round.c.end_at),
                 )
                 .order_by(league_result.c.id)
             )
@@ -128,6 +144,7 @@ async def reveal_penalty(session: AsyncSession, user_id: int, league_id: int, re
                 league_result.c.league_id == league_id,
                 league_member.c.user_id == user_id,
                 league_member.c.joined_at < league_round.c.end_at,
+                eligible_at_close(league_id, user_id, league_round.c.end_at),
             )
         )
         if snapshot is None or "selected_penalty_index" not in snapshot:
@@ -159,6 +176,7 @@ async def acknowledge_result(session: AsyncSession, user_id: int, league_id: int
                         league_result.c.id == result_id,
                         league_result.c.league_id == league_id,
                         league_round.c.end_at > member["joined_at"],
+                        eligible_at_close(league_id, user_id, league_round.c.end_at),
                     )
                 )
             )

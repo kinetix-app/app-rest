@@ -1,42 +1,17 @@
 """League-local penalty pools with versions effective from round boundaries."""
 
 from datetime import UTC, datetime
-from typing import Annotated
 
 import sqlalchemy as sa
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
-from sqlalchemy.dialects.postgresql import ARRAY, insert
+from pydantic import BaseModel
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.base import Base
 from app.features.leagues.calendar import materialize_rounds
 from app.features.leagues.errors import LegacyLeagueUnavailable
+from app.features.leagues.models import league_penalty_pool
 from app.features.leagues.service import require_league_admin
 from app.features.leagues.standings import lock_league
-
-league_penalty_pool = sa.Table(
-    "league_penalty_pool",
-    Base.metadata,
-    sa.Column("league_id", sa.BigInteger, sa.ForeignKey("league.id"), primary_key=True),
-    sa.Column("effective_at", sa.DateTime(timezone=True), primary_key=True),
-    sa.Column("penalties", ARRAY(sa.Text), nullable=False),
-)
-
-Penalty = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
-
-
-class PenaltyPoolUpdate(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    penalties: list[Penalty] = Field(max_length=20)
-
-    @field_validator("penalties")
-    @classmethod
-    def unique_penalties(cls, penalties: list[str]) -> list[str]:
-        if any("\x00" in item for item in penalties):
-            raise ValueError("Penalties must be plain text")
-        if len({item.casefold() for item in penalties}) != len(penalties):
-            raise ValueError("Penalties must be distinct")
-        return penalties
 
 
 class PenaltyPoolView(BaseModel):

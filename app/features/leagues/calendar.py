@@ -40,14 +40,15 @@ def round_end(start: datetime, timezone: str, frequency: RoundFrequency) -> date
     return datetime.combine(monday + timedelta(days=14), time.min, zone).astimezone(UTC)
 
 
-def current_round_end(
+def current_round_bounds(
     instant: datetime, start: datetime, timezone: str, frequency: RoundFrequency
-) -> datetime:
-    """Resolve the end of an unmaterialized active round for the league list."""
+) -> tuple[datetime, datetime]:
+    """Resolve the bounds of an unmaterialized active round for the league list."""
     end = round_end(start, timezone, frequency)
     while end <= instant:
-        end = round_end(end, timezone, frequency)
-    return end
+        start = end
+        end = round_end(start, timezone, frequency)
+    return start, end
 
 
 async def materialize_rounds(

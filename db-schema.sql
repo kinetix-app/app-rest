@@ -445,6 +445,20 @@ CREATE TABLE league_member (
 );
 
 -- Only hashes of temporary invitation tokens are stored.
+-- Absence intervals preserve earlier memberships and awarded scores.
+CREATE TABLE league_membership_absence (
+    league_id BIGINT NOT NULL,
+    user_id BIGINT NOT NULL,
+    left_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    rejoined_at TIMESTAMP WITH TIME ZONE,
+    PRIMARY KEY (league_id, user_id, left_at),
+    FOREIGN KEY (user_id, league_id) REFERENCES league_member (user_id, league_id),
+    CHECK (rejoined_at >= left_at)
+);
+
+CREATE UNIQUE INDEX uq_league_membership_absence_open
+    ON league_membership_absence (league_id, user_id) WHERE rejoined_at IS NULL;
+
 CREATE TABLE league_invitation (
     token_hash VARCHAR(64) PRIMARY KEY,
     league_id BIGINT NOT NULL REFERENCES league(id),
