@@ -12,6 +12,10 @@ from app.features.posts import service
 from app.features.posts.errors import (
     CommentNotFound,
     EmptyPost,
+    InvalidPostTarget,
+    LeagueResultAlreadyShared,
+    LeagueResultUnavailable,
+    LeagueUnavailable,
     MediaMissing,
     MediaStorageUnavailable,
     PostActionForbidden,
@@ -20,13 +24,14 @@ from app.features.posts.errors import (
     WorkoutUnavailable,
 )
 from app.features.posts.media import MAX_POST_IMAGE_BYTES, MAX_POST_IMAGES
-from app.features.posts.models import PostVisibility
+from app.features.posts.models import PostType, PostVisibility
 from app.features.posts.schemas import (
     MAX_POST_CAPTION,
     MAX_POST_DESCRIPTION,
     CommentCreate,
     CommentPage,
     CommentResponse,
+    LeagueResultOptions,
     LikeResponse,
     PostPage,
     PostResponse,
@@ -59,10 +64,10 @@ async def get_feed(
     "",
     status_code=201,
     responses={
-        409: {"description": "This workout has already been shared"},
+        409: {"description": "This workout or league result has already been shared"},
         413: {"description": "Each image must be at most 5 MiB (25 MiB per upload)"},
         415: {"description": "Use JPEG, PNG or WebP images"},
-        422: {"description": "Empty post, invalid fields or inaccessible workout"},
+        422: {"description": "Empty post, invalid fields or inaccessible workout or league result"},
         503: {"description": STORAGE_UNAVAILABLE},
     },
 )
@@ -71,10 +76,13 @@ async def post_post(
     session: DatabaseSession,
     request: Request,
     training_session_id: Annotated[int | None, Form(gt=0, le=2**63 - 1)] = None,
+    league_id: Annotated[int | None, Form(gt=0, le=2**63 - 1)] = None,
+    league_result_id: Annotated[int | None, Form(gt=0, le=2**63 - 1)] = None,
+    post_type: Annotated[Literal["LEAGUE_RESULT", "LEAGUE_PENALTY"] | None, Form()] = None,
     caption: Annotated[str, Form(max_length=MAX_POST_CAPTION)] = "",
     description: Annotated[str | None, Form(max_length=MAX_POST_DESCRIPTION)] = None,
     text: Annotated[str, Form(max_length=MAX_POST_DESCRIPTION, deprecated=True)] = "",
-    visibility: Annotated[Literal["PUBLIC", "FRIENDS", "PRIVATE"], Form()] = "PUBLIC",
+    visibility: Annotated[Literal["PUBLIC", "FRIENDS", "PRIVATE", "LEAGUE"], Form()] = "PUBLIC",
     files: Annotated[list[UploadFile] | None, File()] = None,
 ) -> PostResponse:
     uploads = files or []
@@ -93,6 +101,9 @@ async def post_post(
             caption=caption.strip(),
             description=(description or "").strip(),
             training_session_id=training_session_id,
+            league_id=league_id,
+            league_result_id=league_result_id,
+            post_type=PostType(post_type) if post_type is not None else None,
             visibility=PostVisibility(visibility),
             images=images,
         )
@@ -102,6 +113,14 @@ async def post_post(
         raise HTTPException(422, "Share one of your completed workouts") from None
     except WorkoutAlreadyShared:
         raise HTTPException(409, "This workout has already been shared") from None
+    except LeagueUnavailable:
+        raise HTTPException(422, "Share to one of your active leagues") from None
+    except LeagueResultUnavailable:
+        raise HTTPException(422, "Share one of your eligible league round results") from None
+    except LeagueResultAlreadyShared:
+        raise HTTPException(409, "You have already shared this league result") from None
+    except InvalidPostTarget:
+        raise HTTPException(422, "Invalid post target, type or visibility") from None
     except PictureTooLarge:
         raise HTTPException(413, "Each image must be at most 5 MiB") from None
     except UnsupportedPicture:
@@ -120,6 +139,13 @@ async def get_workout_options(
     user: CurrentUser, session: DatabaseSession, selected_session_id: Cursor = None
 ) -> WorkoutOptions:
     return await service.list_workout_options(session, user.id, selected_session_id)
+
+
+@router.get("/league-result-options")
+async def get_league_result_options(
+    user: CurrentUser, session: DatabaseSession, selected_result_id: Cursor = None
+) -> LeagueResultOptions:
+    return await service.list_league_result_options(session, user.id, selected_result_id)
 
 
 @router.get("/{post_id}", responses=NOT_FOUND)

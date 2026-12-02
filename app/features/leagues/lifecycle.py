@@ -20,6 +20,7 @@ from app.features.leagues.models import (
 from app.features.leagues.pictures import cleanup_league_picture
 from app.features.leagues.result_models import league_result
 from app.features.leagues.service import require_league_admin
+from app.features.posts.models import post
 
 
 async def leave_league(session: AsyncSession, user_id: int, league_id: int) -> None:
@@ -72,7 +73,12 @@ async def delete_league(
 ) -> None:
     async with session.begin():
         row = await require_league_admin(session, user_id, league_id, lock=True)
-        # Clear the acknowledgement FK before removing results, then remove dependent rows.
+        # Clear references to results and league before removing dependent rows.
+        await session.execute(
+            post.update()
+            .where(post.c.league_id == league_id)
+            .values(league_id=None, league_result_id=None)
+        )
         await session.execute(
             league_member.update()
             .where(league_member.c.league_id == league_id)

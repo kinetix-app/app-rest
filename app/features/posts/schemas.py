@@ -5,6 +5,8 @@ from decimal import Decimal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.features.leagues.calendar import RoundFrequency
+from app.features.leagues.scoring_rules import ScoringRules
 from app.features.posts.models import FileType, PostType, PostVisibility
 from app.features.training.schemas import ExerciseResponse
 
@@ -74,6 +76,42 @@ class WorkoutTemplate(BaseModel):
     skipped_exercises: list[str]
 
 
+class LeagueResultStanding(BaseModel):
+    user_id: int
+    display_name: str | None
+    score: str
+    position: int
+    is_loser: bool
+
+
+class LeagueResultSummary(BaseModel):
+    """Immutable round result summary hydrated from the saved league_result snapshot."""
+
+    result_id: int
+    league_id: int
+    league_name: str
+    round_id: int
+    round_frequency: RoundFrequency
+    scoring_rules: ScoringRules
+    start_at: datetime
+    end_at: datetime
+    timezone: str | None
+    author_score: str | None
+    author_position: int | None
+    author_is_loser: bool
+    participant_count: int
+    loser_user_ids: list[int]
+    loser_names: list[str]
+    standings: list[LeagueResultStanding]
+    selected_penalty: str | None
+
+
+class LeagueResultOptions(BaseModel):
+    items: list[LeagueResultSummary]
+    selected: LeagueResultSummary | None
+    selected_already_shared: bool = False
+
+
 class PostMedia(BaseModel):
     id: int
     type: FileType
@@ -92,6 +130,9 @@ class PostResponse(BaseModel):
     created_at: datetime
     author: PostAuthor
     workout: WorkoutSummary | None
+    league_id: int | None = None
+    league_name: str | None = None
+    league_result: LeagueResultSummary | None = None
     media: list[PostMedia]
     like_count: int
     comment_count: int

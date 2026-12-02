@@ -322,51 +322,6 @@ CREATE TABLE session_draft (
 CREATE UNIQUE INDEX ix_session_draft_active_user ON session_draft (user_id)
     WHERE completed_session_id IS NULL;
 
--- Sprint 2 posts and leagues. The posts API shares completed workouts; leagues remain feature work.
-CREATE TABLE post (
-    id BIGSERIAL PRIMARY KEY,
-    text TEXT NOT NULL,
-    user_id BIGINT NOT NULL REFERENCES users(id),
-    created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
-    -- Values: PUBLIC, PRIVATE, LEAGUE, FRIENDS
-    visibility VARCHAR(7) NOT NULL,
-    -- Values: SESSION, LEAGUE_PENALTY, GENERAL
-    type VARCHAR(14) NOT NULL,
-    -- Shared completed workout; set for SESSION posts, at most one post per workout
-    training_session_id BIGINT UNIQUE REFERENCES training_session(id),
-    caption VARCHAR(160) DEFAULT '' NOT NULL
-);
-
-CREATE TABLE file (
-    id BIGSERIAL PRIMARY KEY,
-    post_id BIGINT NOT NULL REFERENCES post(id),
-    "order" INTEGER NOT NULL,
-    -- Values: IMAGE, VIDEO
-    type VARCHAR(5) NOT NULL,
-    created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
-    url TEXT NOT NULL,
-    file_name TEXT NOT NULL,
-    -- Size in bytes
-    file_size BIGINT NOT NULL
-);
-CREATE INDEX ix_file_post_id ON file (post_id);
-
-CREATE TABLE post_like (
-    post_id BIGINT NOT NULL REFERENCES post(id),
-    user_id BIGINT NOT NULL REFERENCES users(id),
-    created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
-    PRIMARY KEY (post_id, user_id)
-);
-
-CREATE TABLE post_comment (
-    id BIGSERIAL PRIMARY KEY,
-    post_id BIGINT NOT NULL REFERENCES post(id),
-    user_id BIGINT NOT NULL REFERENCES users(id),
-    comment TEXT NOT NULL,
-    created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL
-);
-CREATE INDEX ix_post_comment_post_id ON post_comment (post_id);
-
 CREATE TABLE friendship (
     -- One row per pair, lower account ID first, so a pair cannot be duplicated
     user_low_id BIGINT NOT NULL REFERENCES users(id),
@@ -424,6 +379,58 @@ CREATE TABLE league_result (
     UNIQUE (league_id, id),
     FOREIGN KEY (league_id, round_id) REFERENCES league_round (league_id, id)
 );
+
+-- Posts, media, likes and comments. Posts may share completed workouts or saved league results.
+CREATE TABLE post (
+    id BIGSERIAL PRIMARY KEY,
+    text TEXT NOT NULL,
+    user_id BIGINT NOT NULL REFERENCES users(id),
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
+    -- Values: PUBLIC, PRIVATE, LEAGUE, FRIENDS
+    visibility VARCHAR(7) NOT NULL,
+    -- Values: SESSION, LEAGUE_PENALTY, LEAGUE_RESULT, GENERAL
+    type VARCHAR(14) NOT NULL,
+    -- Shared completed workout; set for SESSION posts, at most one post per workout
+    training_session_id BIGINT UNIQUE REFERENCES training_session(id),
+    caption VARCHAR(160) DEFAULT '' NOT NULL,
+    -- Target league for LEAGUE visibility or shared league results
+    league_id BIGINT REFERENCES league(id),
+    -- Shared saved round result; at most one post per user and result
+    league_result_id BIGINT,
+    FOREIGN KEY (league_id, league_result_id) REFERENCES league_result (league_id, id),
+    UNIQUE (user_id, league_result_id)
+);
+CREATE INDEX ix_post_league_id ON post (league_id);
+
+CREATE TABLE file (
+    id BIGSERIAL PRIMARY KEY,
+    post_id BIGINT NOT NULL REFERENCES post(id),
+    "order" INTEGER NOT NULL,
+    -- Values: IMAGE, VIDEO
+    type VARCHAR(5) NOT NULL,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
+    url TEXT NOT NULL,
+    file_name TEXT NOT NULL,
+    -- Size in bytes
+    file_size BIGINT NOT NULL
+);
+CREATE INDEX ix_file_post_id ON file (post_id);
+
+CREATE TABLE post_like (
+    post_id BIGINT NOT NULL REFERENCES post(id),
+    user_id BIGINT NOT NULL REFERENCES users(id),
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
+    PRIMARY KEY (post_id, user_id)
+);
+
+CREATE TABLE post_comment (
+    id BIGSERIAL PRIMARY KEY,
+    post_id BIGINT NOT NULL REFERENCES post(id),
+    user_id BIGINT NOT NULL REFERENCES users(id),
+    comment TEXT NOT NULL,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL
+);
+CREATE INDEX ix_post_comment_post_id ON post_comment (post_id);
 
 CREATE TABLE league_penalty_pool (
     league_id BIGINT NOT NULL REFERENCES league(id),

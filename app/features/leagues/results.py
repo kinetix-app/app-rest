@@ -18,6 +18,7 @@ from app.features.leagues.penalties import penalties_at
 from app.features.leagues.presentation import member_picture_urls
 from app.features.leagues.result_models import league_result
 from app.features.leagues.standings import lock_league, round_standings
+from app.features.posts.models import post
 
 
 async def close_rounds(session: AsyncSession, row, now: datetime):
@@ -194,6 +195,91 @@ async def acknowledge_result(session: AsyncSession, user_id: int, league_id: int
                 .values(last_seen_result_id=result_id)
             )
         await session.commit()
+    except Exception:
+        await session.rollback()
+        raise
+
+
+async def list_shareable_results(
+    session: AsyncSession, user_id: int, league_id: int, now=None
+) -> list[dict]:
+    """Return closed round results eligible for the viewer without spoiling unacknowledged draws."""
+    try:
+        row = await lock_league(session, user_id, league_id)
+        await close_rounds(session, row, now or datetime.now(UTC))
+        member = (
+            (
+                await session.execute(
+                    sa.select(league_member).where(
+                        league_member.c.league_id == league_id, league_member.c.user_id == user_id
+                    )
+                )
+            )
+            .mappings()
+            .one()
+        )
+        if not member["joined_at"]:
+            await session.commit()
+            return []
+        rows = (
+            (
+                await session.execute(
+                    sa.select(
+                        league_result.c.id,
+                        league_result.c.round_id,
+                        league_result.c.snapshot,
+                        league_round.c.start_at,
+                        league_round.c.end_at,
+                        sa.exists()
+                        .where(
+                            post.c.user_id == user_id,
+                            post.c.league_result_id == league_result.c.id,
+                        )
+                        .label("already_shared"),
+                    )
+                    .join(league_round, league_round.c.id == league_result.c.round_id)
+                    .where(
+                        league_result.c.league_id == league_id,
+                        league_round.c.end_at > member["joined_at"],
+                        eligible_at_close(league_id, user_id, league_round.c.end_at),
+                    )
+                    .order_by(league_round.c.end_at.desc(), league_result.c.id.desc())
+                )
+            )
+            .mappings()
+            .all()
+        )
+        last_seen = member["last_seen_result_id"]
+        items: list[dict] = []
+        for item in rows:
+            snapshot = item["snapshot"]
+            standings = snapshot.get("standings", [])
+            losers = {
+                int(uid) for uid in snapshot.get("loser_user_ids", []) if isinstance(uid, int)
+            }
+            author_entry = next(
+                (entry for entry in standings if entry.get("user_id") == user_id), None
+            )
+            options = snapshot.get("penalty_options") or []
+            idx = snapshot.get("selected_penalty_index")
+            has_penalty = isinstance(idx, int) and 0 <= idx < len(options)
+            revealed = last_seen is not None and item["id"] <= last_seen
+            items.append(
+                {
+                    "result_id": item["id"],
+                    "round_id": item["round_id"],
+                    "start_at": item["start_at"],
+                    "end_at": item["end_at"],
+                    "author_score": str(author_entry["score"]) if author_entry else None,
+                    "author_position": int(author_entry["position"]) if author_entry else None,
+                    "author_is_loser": user_id in losers,
+                    "has_penalty": has_penalty,
+                    "selected_penalty": str(options[idx]) if (has_penalty and revealed) else None,
+                    "already_shared": bool(item["already_shared"]),
+                }
+            )
+        await session.commit()
+        return items
     except Exception:
         await session.rollback()
         raise
