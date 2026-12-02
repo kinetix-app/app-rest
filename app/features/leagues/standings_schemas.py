@@ -36,6 +36,7 @@ class RoundCatalog(BaseModel):
     timezone: str
     current_round_id: int
     rounds: list[RoundSummary]
+    last_round_loser_user_ids: list[int] = Field(default_factory=list)
 
 
 class StandingItem(BaseModel):
