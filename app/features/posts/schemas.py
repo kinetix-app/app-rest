@@ -12,6 +12,7 @@ from app.features.training.schemas import ExerciseResponse
 
 MAX_POST_CAPTION = 160
 MAX_POST_DESCRIPTION = 2200
+FEED_DESCRIPTION_LIMIT = 150
 MAX_COMMENT_TEXT = 1000
 
 
@@ -124,6 +125,7 @@ class PostResponse(BaseModel):
     id: int
     caption: str
     description: str
+    description_truncated: bool = False
     text: str = Field(deprecated=True, description="Legacy alias of description")
     visibility: PostVisibility
     type: PostType

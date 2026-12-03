@@ -7,6 +7,8 @@ from pydantic import ValidationError
 
 from app.core.config import Settings
 from app.features.posts.media import MAX_POST_REQUEST_BYTES, normalize_post_image
+from app.features.posts.schemas import FEED_DESCRIPTION_LIMIT
+from app.features.posts.service import _format_description
 from app.main import create_app
 
 
@@ -54,3 +56,17 @@ def test_post_container_must_differ_from_other_containers():
             database_url="postgresql://user:test-only-password@127.0.0.1/test",
             azure_storage_post_container="profile-pictures",
         )
+
+
+def test_feed_description_truncates_over_limit_and_reports_flag():
+    exact = "a" * FEED_DESCRIPTION_LIMIT
+    assert _format_description(exact, truncate=True) == (exact, False)
+
+    long_text = "b" * (FEED_DESCRIPTION_LIMIT + 40)
+    truncated, flag = _format_description(long_text, truncate=True)
+    assert len(truncated) == FEED_DESCRIPTION_LIMIT
+    assert flag is True
+
+    full, full_flag = _format_description(long_text, truncate=False)
+    assert full == long_text
+    assert full_flag is False

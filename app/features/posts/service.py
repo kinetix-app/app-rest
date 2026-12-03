@@ -49,6 +49,7 @@ from app.features.posts.models import (
     post_like,
 )
 from app.features.posts.schemas import (
+    FEED_DESCRIPTION_LIMIT,
     CommentPage,
     CommentResponse,
     LeagueResultOptions,
@@ -302,7 +303,19 @@ async def _league_names(session: AsyncSession, ids: set[int]) -> dict[int, str]:
     )
 
 
-async def _hydrate(session: AsyncSession, user_id: int, rows: Sequence) -> list[PostResponse]:
+def _format_description(text: str, *, truncate: bool) -> tuple[str, bool]:
+    if truncate and len(text) > FEED_DESCRIPTION_LIMIT:
+        return text[:FEED_DESCRIPTION_LIMIT], True
+    return text, False
+
+
+async def _hydrate(
+    session: AsyncSession,
+    user_id: int,
+    rows: Sequence,
+    *,
+    truncate_description: bool = False,
+) -> list[PostResponse]:
     if not rows:
         return []
     post_ids = [row["id"] for row in rows]
@@ -357,34 +370,40 @@ async def _hydrate(session: AsyncSession, user_id: int, rows: Sequence) -> list[
             )
         )
     )
-    return [
-        PostResponse(
-            id=row["id"],
-            caption=row["caption"],
-            description=row["text"],
-            text=row["text"],
-            visibility=row["visibility"],
-            type=row["type"],
-            created_at=row["created_at"],
-            author=authors[row["user_id"]],
-            workout=workouts.get(row["training_session_id"]),
-            league_id=row["league_id"],
-            league_name=league_names.get(row["league_id"]),
-            league_result=(
-                _build_league_result_summary(
-                    league_result_rows[row["league_result_id"]], row["user_id"]
-                )
-                if row["league_result_id"] in league_result_rows
-                else None
-            ),
-            media=media.get(row["id"], []),
-            like_count=likes.get(row["id"], 0),
-            comment_count=comments.get(row["id"], 0),
-            liked_by_me=row["id"] in liked,
-            is_mine=row["user_id"] == user_id,
+    hydrated: list[PostResponse] = []
+    for row in rows:
+        description, description_truncated = _format_description(
+            row["text"], truncate=truncate_description
         )
-        for row in rows
-    ]
+        hydrated.append(
+            PostResponse(
+                id=row["id"],
+                caption=row["caption"],
+                description=description,
+                description_truncated=description_truncated,
+                text=description,
+                visibility=row["visibility"],
+                type=row["type"],
+                created_at=row["created_at"],
+                author=authors[row["user_id"]],
+                workout=workouts.get(row["training_session_id"]),
+                league_id=row["league_id"],
+                league_name=league_names.get(row["league_id"]),
+                league_result=(
+                    _build_league_result_summary(
+                        league_result_rows[row["league_result_id"]], row["user_id"]
+                    )
+                    if row["league_result_id"] in league_result_rows
+                    else None
+                ),
+                media=media.get(row["id"], []),
+                like_count=likes.get(row["id"], 0),
+                comment_count=comments.get(row["id"], 0),
+                liked_by_me=row["id"] in liked,
+                is_mine=row["user_id"] == user_id,
+            )
+        )
+    return hydrated
 
 
 async def list_feed(
@@ -413,7 +432,7 @@ async def list_feed(
     rows = (await session.execute(query)).mappings().all()
     page = rows[:limit]
     return PostPage(
-        items=await _hydrate(session, user_id, page),
+        items=await _hydrate(session, user_id, page, truncate_description=True),
         next_before_id=page[-1]["id"] if len(rows) > limit else None,
     )
 
