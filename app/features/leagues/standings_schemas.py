@@ -37,6 +37,7 @@ class RoundCatalog(BaseModel):
     current_round_id: int
     rounds: list[RoundSummary]
     last_round_loser_user_ids: list[int] = Field(default_factory=list)
+    last_round_loser_streaks: dict[int, int] = Field(default_factory=dict)
 
 
 class StandingItem(BaseModel):

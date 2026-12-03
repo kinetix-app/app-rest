@@ -13,6 +13,7 @@ from app.features.leagues.membership import participated_in_round
 from app.features.leagues.models import league_member, league_round, league_score
 from app.features.leagues.presentation import member_picture_url
 from app.features.leagues.result_models import league_result
+from app.features.leagues.results import close_rounds
 from app.features.leagues.scoring_rules import SCORING_RULE_COLUMNS, ScoringFormula, ScoringRules
 from app.features.leagues.standings import lock_league
 from app.features.leagues.standings_schemas import (
@@ -37,10 +38,35 @@ class RoundNotFound(Exception):
     """The requested scoring round is outside this league's available calendar."""
 
 
+def _extract_losers(snapshot: object) -> list[int]:
+    if not isinstance(snapshot, dict):
+        return []
+    raw_losers = snapshot.get("loser_user_ids", [])
+    return [int(user_id) for user_id in raw_losers if isinstance(user_id, int)]
+
+
+def _compute_losing_streaks(snapshots: list[object]) -> tuple[list[int], dict[int, int]]:
+    if not snapshots:
+        return [], {}
+    last_round_losers = _extract_losers(snapshots[0])
+    streaks: dict[int, int] = {}
+    for user_id in last_round_losers:
+        streak = 0
+        for snapshot in snapshots:
+            if user_id in _extract_losers(snapshot):
+                streak += 1
+            else:
+                break
+        streaks[user_id] = streak
+    return last_round_losers, streaks
+
+
 async def get_round_catalog(session: AsyncSession, viewer_id: int, league_id: int) -> RoundCatalog:
     async with session.begin():
         league = await lock_league(session, viewer_id, league_id)
-        current = await materialize_rounds(session, league, datetime.now(UTC))
+        now = datetime.now(UTC)
+        await close_rounds(session, league, now)
+        current = await materialize_rounds(session, league, now)
         rows = (
             await session.execute(
                 sa.select(
@@ -54,17 +80,15 @@ async def get_round_catalog(session: AsyncSession, viewer_id: int, league_id: in
                 .order_by(rounds.c.start_at.desc())
             )
         ).mappings()
-        latest_snapshot = await session.scalar(
-            sa.select(league_result.c.snapshot)
-            .join(rounds, rounds.c.id == league_result.c.round_id)
-            .where(league_result.c.league_id == league_id)
-            .order_by(rounds.c.end_at.desc(), league_result.c.id.desc())
-            .limit(1)
+        snapshots = list(
+            await session.scalars(
+                sa.select(league_result.c.snapshot)
+                .join(rounds, rounds.c.id == league_result.c.round_id)
+                .where(league_result.c.league_id == league_id)
+                .order_by(rounds.c.end_at.desc(), league_result.c.id.desc())
+            )
         )
-        raw_losers = (
-            latest_snapshot.get("loser_user_ids", []) if isinstance(latest_snapshot, dict) else []
-        )
-        last_round_losers = [int(user_id) for user_id in raw_losers if isinstance(user_id, int)]
+        last_round_losers, last_round_loser_streaks = _compute_losing_streaks(snapshots)
         return RoundCatalog(
             timezone=league.timezone,
             current_round_id=current.id,
@@ -72,6 +96,7 @@ async def get_round_catalog(session: AsyncSession, viewer_id: int, league_id: in
                 RoundSummary(**row, scoring_rules=ScoringRules.from_columns(row)) for row in rows
             ],
             last_round_loser_user_ids=last_round_losers,
+            last_round_loser_streaks=last_round_loser_streaks,
         )
 
 
