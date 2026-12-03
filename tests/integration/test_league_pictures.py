@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from app.core.config import Settings
 from app.core.storage.azure import BlobStorage
 from app.features.leagues import pictures
-from app.features.leagues.calculation import weekly_bounds
+from app.features.leagues.calendar import weekly_bounds
 from app.features.leagues.models import league, league_member
 from app.features.leagues.result_models import league_result
 from tests.integration.test_league_membership import league_api  # noqa: F401

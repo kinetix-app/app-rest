@@ -21,7 +21,12 @@ from app.features.accounts.errors import (
     UnsupportedPicture,
 )
 from app.features.leagues import pictures, service
-from app.features.leagues.errors import LeagueForbidden, LeagueNotFound
+from app.features.leagues.errors import (
+    LeagueCreatorRequired,
+    LeagueForbidden,
+    LeagueNotFound,
+    LegacyLeagueUnavailable,
+)
 from app.features.leagues.pictures_router import picture_http_error
 from app.features.leagues.schemas import (
     LeagueConfiguration,
@@ -143,6 +148,8 @@ async def create_configuration(
     "/{league_id}/configuration",
     openapi_extra=_MULTIPART_BODY,
     responses={
+        403: {"description": "League administrator or competition creator required"},
+        409: {"description": "League calendar requires migration"},
         413: {"description": "Configuration or picture too large"},
         415: {"description": "Unsupported media type"},
         422: {"description": "Invalid configuration"},
@@ -164,5 +171,9 @@ async def edit_configuration(
                 await file.read(pictures.MAX_PICTURE_BYTES + 1) if file is not None else None,
                 file.content_type if file is not None else None,
             )
+        except LeagueCreatorRequired:
+            raise HTTPException(403, "League creator required") from None
+        except LegacyLeagueUnavailable:
+            raise HTTPException(409, "Legacy league requires explicit calendar migration") from None
         except _CONFIGURATION_ERRORS as error:
             raise picture_http_error(error) from None

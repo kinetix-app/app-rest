@@ -6,9 +6,8 @@ import httpx
 import pytest
 import sqlalchemy as sa
 
-from app.features.leagues.calculation import weekly_bounds
+from app.features.leagues.calendar import ensure_round, weekly_bounds
 from app.features.leagues.models import league, league_member, league_score
-from app.features.leagues.scoring import ensure_round
 from app.features.training.models import training_session
 from tests.integration.test_league_membership import league_api  # noqa: F401
 

@@ -1,6 +1,7 @@
 """Member-private league pictures with administrator-only replacement and removal."""
 
 import asyncio
+from datetime import UTC, datetime
 from uuid import uuid4
 
 import sqlalchemy as sa
@@ -11,7 +12,9 @@ from app.core.storage.azure import BlobStorage
 from app.features.accounts.errors import PictureMissing, PictureStorageUnavailable
 from app.features.accounts.pictures import MAX_PICTURE_BYTES as MAX_PICTURE_BYTES
 from app.features.accounts.pictures import normalize_picture
-from app.features.leagues.errors import LeagueNotFound
+from app.features.leagues.calendar import materialize_rounds
+from app.features.leagues.errors import LeagueNotFound, LegacyLeagueUnavailable
+from app.features.leagues.membership import active_membership
 from app.features.leagues.models import league, league_member
 from app.features.leagues.schemas import (
     LeagueConfiguration,
@@ -19,6 +22,7 @@ from app.features.leagues.schemas import (
     LeagueCreated,
     LeagueDetail,
 )
+from app.features.leagues.scoring_rules import SCORING_RULE_COLUMNS
 from app.features.leagues.service import (
     create_league,
     get_league,
@@ -27,18 +31,15 @@ from app.features.leagues.service import (
 )
 
 _STORAGE_ERRORS = (AzureError, TimeoutError, OSError, ValueError)
+_COMPETITION_FIELDS = {"round_frequency", *SCORING_RULE_COLUMNS}
 
 
 def _prefix(league_id: int) -> str:
     return f"leagues/{league_id}/"
 
 
-async def _authorized_name(
-    session: AsyncSession, user_id: int, league_id: int, *, admin: bool = False
-) -> str | None:
+async def _authorized_name(session: AsyncSession, user_id: int, league_id: int) -> str | None:
     async with session.begin():
-        if admin:
-            return await require_league_admin(session, user_id, league_id)
         return await _member_picture(session, user_id, league_id)
 
 
@@ -47,7 +48,9 @@ async def _member_picture(session: AsyncSession, user_id: int, league_id: int) -
         await session.execute(
             sa.select(league.c.picture_blob_name)
             .join(league_member, league_member.c.league_id == league.c.id)
-            .where(league.c.id == league_id, league_member.c.user_id == user_id)
+            .where(
+                league.c.id == league_id, league_member.c.user_id == user_id, active_membership()
+            )
         )
     ).one_or_none()
     if row is None:
@@ -55,7 +58,9 @@ async def _member_picture(session: AsyncSession, user_id: int, league_id: int) -
     return row.picture_blob_name
 
 
-async def _cleanup(storage: BlobStorage | None, name: str | None, league_id: int) -> None:
+async def cleanup_league_picture(
+    storage: BlobStorage | None, name: str | None, league_id: int
+) -> None:
     if storage is None or name is None or not name.startswith(_prefix(league_id)):
         return
     try:
@@ -69,9 +74,17 @@ async def _save_settings(
     session: AsyncSession, user_id: int, league_id: int, values: dict
 ) -> tuple[LeagueDetail, str | None]:
     async with session.begin():
-        previous = await require_league_admin(session, user_id, league_id, lock=True)
+        competition_fields = _COMPETITION_FIELDS.intersection(values)
+        settings = await require_league_admin(
+            session, user_id, league_id, lock=True, creator_only=bool(competition_fields)
+        )
+        if any(values[field] != settings[field] for field in competition_fields):
+            if settings.timezone is None:
+                raise LegacyLeagueUnavailable
+            # Freeze every round through this instant before publishing the next settings.
+            await materialize_rounds(session, settings, datetime.now(UTC))
         await session.execute(league.update().where(league.c.id == league_id).values(**values))
-        return await get_league(session, user_id, league_id), previous
+        return await get_league(session, user_id, league_id), settings.picture_blob_name
 
 
 async def _upload_new_picture(
@@ -84,7 +97,7 @@ async def _upload_new_picture(
     try:
         await storage.upload_profile_picture(name, normalized)
     except BaseException as error:
-        await _cleanup(storage, name, league_id)
+        await cleanup_league_picture(storage, name, league_id)
         if isinstance(error, _STORAGE_ERRORS):
             raise PictureStorageUnavailable from None
         raise
@@ -113,7 +126,7 @@ async def create_with_picture(
         )
     except BaseException:
         await session.rollback()
-        await _cleanup(storage, name, league_id)
+        await cleanup_league_picture(storage, name, league_id)
         raise
 
 
@@ -126,16 +139,19 @@ async def _save_with_picture(
     content_type: str | None,
     values: dict,
 ) -> LeagueDetail:
-    await _authorized_name(session, user_id, league_id, admin=True)
+    async with session.begin():
+        await require_league_admin(
+            session, user_id, league_id, creator_only=not _COMPETITION_FIELDS.isdisjoint(values)
+        )
     name = await _upload_new_picture(storage, league_id, data, content_type)
     try:
         result, previous = await _save_settings(
             session, user_id, league_id, values | {"picture_blob_name": name}
         )
     except BaseException:
-        await _cleanup(storage, name, league_id)
+        await cleanup_league_picture(storage, name, league_id)
         raise
-    await _cleanup(storage, previous, league_id)
+    await cleanup_league_picture(storage, previous, league_id)
     return result
 
 
@@ -156,7 +172,7 @@ async def remove_picture(
     result, previous = await _save_settings(
         session, user_id, league_id, {"picture_blob_name": None}
     )
-    await _cleanup(storage, previous, league_id)
+    await cleanup_league_picture(storage, previous, league_id)
     return result
 
 
@@ -169,7 +185,9 @@ async def update_configuration(
     image: bytes | None,
     content_type: str | None,
 ) -> LeagueDetail:
-    values = {"name": data.name, "description": data.description}
+    values = data.model_dump(exclude={"remove_picture", "scoring_rules"}, exclude_unset=True)
+    if "scoring_rules" in data.model_fields_set:
+        values.update(data.scoring_rules.to_columns())
     if image is not None:
         return await _save_with_picture(
             session, user_id, league_id, storage, image, content_type, values
@@ -178,7 +196,7 @@ async def update_configuration(
         values["picture_blob_name"] = None
     result, previous = await _save_settings(session, user_id, league_id, values)
     if data.remove_picture:
-        await _cleanup(storage, previous, league_id)
+        await cleanup_league_picture(storage, previous, league_id)
     return result
 
 
