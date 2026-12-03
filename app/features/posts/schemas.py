@@ -99,6 +99,18 @@ class PostResponse(BaseModel):
     is_mine: bool
 
 
+class PostUpdate(BaseModel):
+    """Author edit of a published post's text; omitted fields keep their current value.
+
+    The shared workout, photos and visibility stay as published.
+    """
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    caption: str | None = Field(default=None, max_length=MAX_POST_CAPTION)
+    description: str | None = Field(default=None, max_length=MAX_POST_DESCRIPTION)
+
+
 class PostPage(BaseModel):
     items: list[PostResponse]
     # Pass as before_id to fetch the next (older) page; null when there are no more posts.

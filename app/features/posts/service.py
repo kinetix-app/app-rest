@@ -507,6 +507,44 @@ async def create_post(
         raise
 
 
+async def update_post(
+    session: AsyncSession,
+    user_id: int,
+    post_id: int,
+    *,
+    caption: str | None,
+    description: str | None,
+) -> PostResponse:
+    """Replace the author's caption and/or description; a post must keep some content."""
+    try:
+        if await _visible_owner(session, user_id, post_id, lock="update") != user_id:
+            raise PostActionForbidden
+        current = (
+            await session.execute(
+                sa.select(post.c.caption, post.c.text, post.c.training_session_id).where(
+                    post.c.id == post_id
+                )
+            )
+        ).one()
+        caption = current.caption if caption is None else caption
+        description = current.text if description is None else description
+        if current.training_session_id is None and not (caption or description):
+            has_media = await session.scalar(
+                sa.select(sa.exists().where(file.c.post_id == post_id))
+            )
+            if not has_media:
+                raise EmptyPost
+        await session.execute(
+            sa.update(post).where(post.c.id == post_id).values(caption=caption, text=description)
+        )
+        result = await get_post(session, user_id, post_id)
+        await session.commit()
+        return result
+    except BaseException:
+        await session.rollback()
+        raise
+
+
 async def delete_post(
     session: AsyncSession, user_id: int, post_id: int, storage: BlobStorage | None
 ) -> None:

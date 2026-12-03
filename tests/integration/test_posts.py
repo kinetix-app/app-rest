@@ -592,6 +592,71 @@ async def test_comments_pagination_validation_and_permissions(posts_api):
     assert await count(api, post_comment) == 2
 
 
+async def test_author_edits_caption_and_description(posts_api):
+    api = posts_api
+    created = await shared(api, api.alice, caption="Old", description="Old story")
+    path = f"{POSTS}/{created['id']}"
+    await api.client.put(path + "/like", auth=api.bob)
+
+    response = await api.client.patch(path, auth=api.alice, json={"caption": "  New  "})
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert (body["caption"], body["description"]) == ("New", "Old story")
+    assert (body["workout"]["session_id"], body["like_count"]) == (
+        created["workout"]["session_id"],
+        1,
+    )
+
+    response = await api.client.patch(
+        path, auth=api.alice, json={"caption": "", "description": "Rewritten"}
+    )
+    assert (response.json()["caption"], response.json()["description"]) == ("", "Rewritten")
+    # A workout post may lose all of its text: the workout is still content.
+    response = await api.client.patch(path, auth=api.alice, json={"description": ""})
+    assert response.status_code == 200
+    visible = (await api.client.get(path, auth=api.bob)).json()
+    assert (visible["caption"], visible["description"], visible["id"]) == ("", "", created["id"])
+
+
+async def test_edit_post_permissions_and_validation(posts_api):
+    api = posts_api
+    created = (await api.client.post(POSTS, auth=api.alice, data={"caption": "Rest day"})).json()
+    path = f"{POSTS}/{created['id']}"
+    assert (await api.client.patch(path, auth=api.bob, json={"caption": "Hi"})).status_code == 403
+    private = (
+        await api.client.post(
+            POSTS, auth=api.alice, data={"caption": "Me", "visibility": "PRIVATE"}
+        )
+    ).json()
+    hidden = f"{POSTS}/{private['id']}"
+    assert (await api.client.patch(hidden, auth=api.bob, json={"caption": "x"})).status_code == 404
+    missing = f"{POSTS}/{2**62}"
+    assert (await api.client.patch(missing, auth=api.alice, json={})).status_code == 404
+    for body in (
+        {"caption": "x" * 161},
+        {"description": "y" * 2201},
+        {"visibility": "PUBLIC"},
+        {"training_session_id": 1},
+    ):
+        assert (await api.client.patch(path, auth=api.alice, json=body)).status_code == 422, body
+    # A free post without photos must keep a caption or description.
+    emptied = await api.client.patch(path, auth=api.alice, json={"caption": "  "})
+    assert emptied.status_code == 422
+    assert (await api.client.get(path, auth=api.alice)).json()["caption"] == "Rest day"
+
+    photo = await api.client.post(
+        POSTS,
+        auth=api.alice,
+        data={"caption": "View"},
+        files=[("files", ("view.png", png(), "image/png"))],
+    )
+    response = await api.client.patch(
+        f"{POSTS}/{photo.json()['id']}", auth=api.alice, json={"caption": ""}
+    )
+    assert response.status_code == 200, response.text
+    assert (response.json()["caption"], len(response.json()["media"])) == ("", 1)
+
+
 async def test_delete_post_removes_children_and_blobs_then_allows_reshare(posts_api):
     api = posts_api
     session_id = await workout(api, api.alice)

@@ -30,6 +30,7 @@ from app.features.posts.schemas import (
     LikeResponse,
     PostPage,
     PostResponse,
+    PostUpdate,
     WorkoutDetail,
     WorkoutOptions,
     WorkoutTemplate,
@@ -158,6 +159,30 @@ async def get_workout_template(
         return await service.get_workout_template(session, user.id, post_id)
     except PostNotFound:
         raise HTTPException(404, POST_NOT_FOUND) from None
+
+
+@router.patch(
+    "/{post_id}",
+    responses={
+        404: {"description": POST_NOT_FOUND},
+        403: {"description": "Only the author can edit a post"},
+        422: {"description": "Empty post or invalid fields"},
+    },
+)
+async def patch_post(
+    post_id: ResourceId, data: PostUpdate, user: CurrentUser, session: DatabaseSession
+) -> PostResponse:
+    """Edit the caption and/or description of one of the caller's posts."""
+    try:
+        return await service.update_post(
+            session, user.id, post_id, caption=data.caption, description=data.description
+        )
+    except PostNotFound:
+        raise HTTPException(404, POST_NOT_FOUND) from None
+    except PostActionForbidden:
+        raise HTTPException(403, "Only the author can edit a post") from None
+    except EmptyPost:
+        raise HTTPException(422, "Add a caption, description, photo or workout") from None
 
 
 @router.delete(
