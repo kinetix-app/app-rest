@@ -309,6 +309,14 @@ CREATE INDEX ix_body_measurement_user_id_date_id ON body_measurement (user_id, d
 CREATE UNIQUE INDEX ix_exercise_catalogue_source_external_id ON exercise (source, external_id)
 WHERE user_id IS NULL AND external_id IS NOT NULL AND source <> 'manual';
 
+-- Per-user saved exercises for quick filtering in exercise selection.
+CREATE TABLE exercise_bookmark (
+    user_id BIGINT NOT NULL REFERENCES users(id),
+    exercise_id BIGINT NOT NULL REFERENCES exercise(id),
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
+    PRIMARY KEY (user_id, exercise_id)
+);
+
 -- Resumable snapshots are private and separate from immutable completed history.
 CREATE TABLE session_draft (
     id BIGSERIAL PRIMARY KEY,
