@@ -18,7 +18,7 @@ def test_post_images_keep_feed_resolution_without_metadata():
     exif[270] = "Private metadata"
     Image.new("RGB", (3000, 1500), "green").save(output, format="PNG", exif=exif)
     with Image.open(BytesIO(normalize_post_image(output.getvalue(), "image/png"))) as image:
-        assert image.format == "JPEG"
+        assert image.format == "WEBP"
         assert image.size == (1440, 720)
         assert not image.getexif()
 
@@ -47,6 +47,27 @@ async def test_post_upload_body_is_bounded_even_without_content_length(settings)
     assert response.status_code == 413
     assert response.json() == {"detail": "Post upload exceeds 25 MiB limit"}
     assert response.headers["access-control-allow-origin"] == "http://localhost:8081"
+
+
+@pytest.mark.anyio
+async def test_post_upload_body_respects_configured_max_image_upload_mb(settings):
+    custom = settings.model_copy(update={"max_image_upload_mb": 2})
+    app = create_app(custom)
+
+    async def chunks():
+        for _ in range(11):
+            yield b"x" * 1024 * 1024
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            "/api/v1/posts",
+            content=chunks(),
+            headers={"Content-Type": "multipart/form-data; boundary=x"},
+        )
+    assert response.status_code == 413
+    assert response.json() == {"detail": "Post upload exceeds 10 MiB limit"}
 
 
 def test_post_container_must_differ_from_other_containers():

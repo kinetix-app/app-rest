@@ -224,10 +224,10 @@ async def test_share_workout_with_images_feed_and_media(posts_api):
 
     image = await api.client.get(media[0]["url"], auth=api.bob)
     assert image.status_code == 200
-    assert image.headers["content-type"] == "image/jpeg"
+    assert image.headers["content-type"] == "image/webp"
     assert image.headers["cache-control"] == "private, max-age=3600"
     with Image.open(BytesIO(image.content)) as decoded:
-        assert decoded.format == "JPEG"
+        assert decoded.format == "WEBP"
         assert decoded.size == (32, 24)
         assert not decoded.getexif()
 
@@ -436,7 +436,10 @@ async def test_share_validation_leaves_no_posts_or_blobs(posts_api):
     ]
     for fields, status in cases:
         assert (await share(api, api.alice, session_id, **fields)).status_code == status
-    for payload, mime, status in ((b"bad", "image/png", 422), (b"GIF89a", "image/gif", 415)):
+    for payload, mime, status in (
+        (b"bad", "image/png", 422),
+        (b"<svg/>", "image/svg+xml", 415),
+    ):
         response = await api.client.post(
             POSTS,
             auth=api.alice,

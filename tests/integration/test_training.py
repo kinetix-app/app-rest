@@ -1503,7 +1503,7 @@ async def test_private_routine_cover_isolation_replacement_and_rollback(training
         ).status_code == 422
         assert (
             await api.client.post(
-                path, auth=api.alice, files={"file": ("bad.gif", b"bad", "image/gif")}
+                path, auth=api.alice, files={"file": ("bad.svg", b"<svg/>", "image/svg+xml")}
             )
         ).status_code == 415
         assert (
@@ -1659,7 +1659,7 @@ async def test_multipart_routine_create_image_is_atomic_and_private(training_api
 
     try:
         assert (await create_multipart(picture=b"bad")).status_code == 422
-        assert (await create_multipart(mime="image/gif")).status_code == 415
+        assert (await create_multipart(mime="image/svg+xml")).status_code == 415
         assert (await create_multipart(picture=b"x" * (5 * 1024 * 1024 + 1))).status_code == 413
         assert (await create_multipart(payload={**content, "name": ""})).status_code == 422
         assert (
@@ -1699,7 +1699,7 @@ async def test_multipart_routine_create_image_is_atomic_and_private(training_api
         assert (await api.client.get(f"{path}/{saved['id']}", auth=api.alice)).json() == saved
         picture = await api.client.get(saved["image_url"], auth=api.alice)
         assert picture.status_code == 200
-        assert picture.headers["content-type"] == "image/jpeg"
+        assert picture.headers["content-type"] == "image/webp"
         assert (await api.client.get(saved["image_url"], auth=api.bob)).status_code == 404
         assert (await api.client.get(saved["image_url"])).status_code == 401
         names = [blob.name async for blob in container.list_blobs()]

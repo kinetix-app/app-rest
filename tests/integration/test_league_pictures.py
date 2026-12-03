@@ -99,7 +99,7 @@ async def test_private_picture_permissions_replacement_failure_and_removal(
     assert (await client.get("/api/v1/leagues", auth=bob)).json()[0]["picture_url"] == url
     original = await client.get(url, auth=bob)
     assert original.status_code == 200
-    assert original.headers["content-type"] == "image/jpeg"
+    assert original.headers["content-type"] == "image/webp"
     assert original.headers["cache-control"] == "private, no-store"
     assert (await client.get(url, auth=eve)).status_code == 404
     invite = await client.post(f"/api/v1/leagues/{lid}/invitations", auth=alice)
@@ -124,7 +124,7 @@ async def test_private_picture_permissions_replacement_failure_and_removal(
     async with httpx.AsyncClient() as anonymous:
         assert (await anonymous.get(f"{container.url}/{original_name}")).status_code in (403, 404)
     assert (await upload(data=b"bad")).status_code == 422
-    assert (await upload(mime="image/gif")).status_code == 415
+    assert (await upload(data=b"<svg/>", mime="image/svg+xml")).status_code == 415
     assert (await upload(data=b"x" * (5 * 1024 * 1024 + 1))).status_code == 413
 
     original_upload = storage.upload_profile_picture

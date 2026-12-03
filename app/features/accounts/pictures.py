@@ -5,7 +5,9 @@ import warnings
 from io import BytesIO
 from uuid import uuid4
 
+import pillow_heif
 from azure.core.exceptions import AzureError, ResourceNotFoundError
+from fastapi import Request
 from PIL import Image, ImageOps
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -22,23 +24,84 @@ from app.features.accounts.models import Profile, User
 from app.features.accounts.schemas import AccountResponse
 from app.features.accounts.service import AccountDenied, read_account, require_active
 
-MAX_PICTURE_BYTES = 5 * 1024 * 1024
+pillow_heif.register_heif_opener()
+
+DEFAULT_MAX_PICTURE_MB = 5
+MAX_PICTURE_BYTES = DEFAULT_MAX_PICTURE_MB * 1024 * 1024
 PICTURE_PATH = "/api/v1/me/profile/picture"
-PICTURE_TYPES = {"image/jpeg": "JPEG", "image/png": "PNG", "image/webp": "WEBP"}
+UNSUPPORTED_PICTURE_DETAIL = "Unsupported image format"
+ALLOWED_IMAGE_FORMATS = frozenset(
+    {
+        "AVIF",
+        "BMP",
+        "DIB",
+        "GIF",
+        "HEIF",
+        "ICNS",
+        "ICO",
+        "JPEG",
+        "JPEG2000",
+        "MPO",
+        "PNG",
+        "PPM",
+        "QOI",
+        "TGA",
+        "TIFF",
+        "WEBP",
+    }
+)
+_UNSUPPORTED_MIME_TYPES = frozenset({"image/svg+xml"})
 _STORAGE_ERRORS = (AzureError, TimeoutError, OSError, ValueError)
 
 
-def normalize_picture(data: bytes, content_type: str | None, max_side: int = 1024) -> bytes:
-    """Decode at most 16MP, orient, resize to `max_side` px and discard all metadata."""
-    if len(data) > MAX_PICTURE_BYTES:
-        raise PictureTooLarge
-    if content_type not in PICTURE_TYPES:
+def max_image_upload_mb(request: Request) -> int:
+    settings = getattr(request.app.state, "settings", None)
+    return getattr(settings, "max_image_upload_mb", DEFAULT_MAX_PICTURE_MB)
+
+
+def max_image_upload_bytes(request: Request) -> int:
+    return max_image_upload_mb(request) * 1024 * 1024
+
+
+def blob_revision(name: str | None) -> str | None:
+    if not name:
+        return None
+    filename = name.rsplit("/", 1)[-1]
+    return filename.rsplit(".", 1)[0]
+
+
+def picture_media_type(data: bytes) -> str:
+    """Detect stored image media type for WebP and legacy JPEG blobs."""
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return "image/jpeg"
+
+
+def _validate_content_type(content_type: str | None) -> None:
+    if not content_type:
+        return
+    mime = content_type.split(";", 1)[0].strip().lower()
+    if not mime or mime == "application/octet-stream":
+        return
+    if not mime.startswith("image/") or mime in _UNSUPPORTED_MIME_TYPES:
         raise UnsupportedPicture
+
+
+def normalize_picture(
+    data: bytes,
+    content_type: str | None,
+    max_side: int = 1024,
+    max_bytes: int = MAX_PICTURE_BYTES,
+) -> bytes:
+    """Decode a raster image up to 16MP, orient, resize to `max_side` px and save as WebP."""
+    if len(data) > max_bytes:
+        raise PictureTooLarge
+    _validate_content_type(content_type)
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("error", Image.DecompressionBombWarning)
             with Image.open(BytesIO(data)) as source:
-                if source.format != PICTURE_TYPES[content_type]:
+                if source.format not in ALLOWED_IMAGE_FORMATS:
                     raise UnsupportedPicture
                 if source.width * source.height > 16_000_000 or max(source.size) > 16384:
                     raise InvalidPicture
@@ -50,7 +113,7 @@ def normalize_picture(data: bytes, content_type: str | None, max_side: int = 102
                 clean = Image.new("RGB", rgba.size, "white")
                 clean.paste(rgba, mask=rgba.getchannel("A"))
                 output = BytesIO()
-                clean.save(output, format="JPEG", quality=85)
+                clean.save(output, format="WEBP", quality=85, method=4)
                 return output.getvalue()
     except (
         OSError,
@@ -97,11 +160,16 @@ async def _set_picture(
 
 
 async def upload_picture(
-    session: AsyncSession, user_id: int, storage: BlobStorage, data: bytes, content_type: str | None
+    session: AsyncSession,
+    user_id: int,
+    storage: BlobStorage,
+    data: bytes,
+    content_type: str | None,
+    max_bytes: int = MAX_PICTURE_BYTES,
 ) -> AccountResponse:
     # CurrentUser finishes provisioning before reaching this use case.
-    normalized = await asyncio.to_thread(normalize_picture, data, content_type)
-    name = f"profiles/{user_id}/{uuid4().hex}.jpg"
+    normalized = await asyncio.to_thread(normalize_picture, data, content_type, max_bytes=max_bytes)
+    name = f"profiles/{user_id}/{uuid4().hex}.webp"
     try:
         await storage.upload_profile_picture(name, normalized)
     except _STORAGE_ERRORS:

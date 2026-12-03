@@ -45,24 +45,32 @@ async def patch_profile(
     "/profile/picture",
     responses={
         403: {"description": ACCOUNT_ACCESS_DENIED},
-        413: {"description": "Profile picture exceeds 5 MiB limit"},
-        415: {"description": "Use a JPEG, PNG or WebP image"},
+        413: {"description": "Profile picture exceeds configured size limit"},
+        415: {"description": pictures.UNSUPPORTED_PICTURE_DETAIL},
         422: {"description": "Use a valid image with at most 16 million pixels"},
         503: {"description": "Profile picture storage is unavailable"},
     },
 )
 async def post_profile_picture(
-    user: CurrentUser, session: DatabaseSession, storage: AzureStorage, file: UploadFile
+    user: CurrentUser,
+    session: DatabaseSession,
+    storage: AzureStorage,
+    request: Request,
+    file: UploadFile,
 ) -> AccountResponse:
+    max_mb = pictures.max_image_upload_mb(request)
+    max_bytes = pictures.max_image_upload_bytes(request)
     try:
-        data = await file.read(pictures.MAX_PICTURE_BYTES + 1)
-        return await pictures.upload_picture(session, user.id, storage, data, file.content_type)
+        data = await file.read(max_bytes + 1)
+        return await pictures.upload_picture(
+            session, user.id, storage, data, file.content_type, max_bytes=max_bytes
+        )
     except AccountDenied:
         raise HTTPException(403, ACCOUNT_ACCESS_DENIED) from None
     except PictureTooLarge:
-        raise HTTPException(413, "Profile picture exceeds 5 MiB limit") from None
+        raise HTTPException(413, f"Profile picture exceeds {max_mb} MiB limit") from None
     except UnsupportedPicture:
-        raise HTTPException(415, "Use a JPEG, PNG or WebP image") from None
+        raise HTTPException(415, pictures.UNSUPPORTED_PICTURE_DETAIL) from None
     except InvalidPicture:
         raise HTTPException(422, "Use a valid image with at most 16 million pixels") from None
     except PictureStorageUnavailable:
@@ -85,7 +93,9 @@ async def get_profile_picture(
     try:
         data = await pictures.read_picture(session, user.id, storage)
         return Response(
-            data, media_type="image/jpeg", headers={"Cache-Control": "private, no-store"}
+            data,
+            media_type=pictures.picture_media_type(data),
+            headers={"Cache-Control": "private, no-store"},
         )
     except AccountDenied:
         raise HTTPException(403, ACCOUNT_ACCESS_DENIED) from None
