@@ -7,6 +7,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
+from app.features.accounts.pictures import blob_revision
 from app.features.training.errors import InvalidSelection, TrainingNotFound
 from app.features.training.history import last_configurations
 from app.features.training.models import (
@@ -221,7 +222,7 @@ def _routine_summary_query(user_id: int):
 
 def _present_summary(row) -> RoutineSummary:
     name = row["picture_blob_name"]
-    revision = name.rsplit("/", 1)[-1].removesuffix(".jpg") if name else None
+    revision = blob_revision(name)
     return RoutineSummary(
         id=row["id"],
         name=row["name"],
