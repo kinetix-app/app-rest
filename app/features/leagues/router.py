@@ -7,6 +7,7 @@ from fastapi import APIRouter, HTTPException, Path, Request, Response
 from app.core.auth.dependencies import CurrentUser
 from app.db.session import DatabaseSession
 from app.features.accounts.errors import PictureMissing, PictureStorageUnavailable
+from app.features.accounts.pictures import picture_media_type
 from app.features.leagues import lifecycle, pictures, service
 from app.features.leagues.configuration_router import router as configuration_router
 from app.features.leagues.errors import (
@@ -200,7 +201,9 @@ async def get_invitation_picture(
             session, token, request.app.state.blob_storage
         )
         return Response(
-            data, media_type="image/jpeg", headers={"Cache-Control": "private, no-store"}
+            data,
+            media_type=picture_media_type(data),
+            headers={"Cache-Control": "private, no-store"},
         )
     except InvitationNotFound, PictureMissing:
         raise HTTPException(404, "Invitation picture not found") from None

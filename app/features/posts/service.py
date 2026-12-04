@@ -33,6 +33,7 @@ from app.features.posts.errors import (
     WorkoutUnavailable,
 )
 from app.features.posts.media import (
+    MAX_POST_IMAGE_BYTES,
     POSTS_PATH,
     STORAGE_ERRORS,
     blob_prefix,
@@ -582,7 +583,7 @@ async def _upload_post_images(
         assert storage is not None
         try:
             for data in normalized:
-                names.append(f"{blob_prefix(user_id)}{uuid4().hex}.jpg")
+                names.append(f"{blob_prefix(user_id)}{uuid4().hex}.webp")
                 await storage.upload_post_media(names[-1], data)
         except STORAGE_ERRORS:
             await cleanup_media(storage, names, user_id)
@@ -789,6 +790,7 @@ async def create_post(
     league_id: int | None = None,
     league_result_id: int | None = None,
     post_type: PostType | None = None,
+    max_image_bytes: int = MAX_POST_IMAGE_BYTES,
 ) -> PostResponse:
     if (
         training_session_id is None
@@ -796,7 +798,10 @@ async def create_post(
         and not (caption or description or images)
     ):
         raise EmptyPost
-    normalized = [await asyncio.to_thread(normalize_post_image, *image) for image in images]
+    normalized = [
+        await asyncio.to_thread(normalize_post_image, *image, max_bytes=max_image_bytes)
+        for image in images
+    ]
     if normalized and storage is None:
         raise MediaStorageUnavailable
     # Fail fast before uploading; the insert transaction re-checks under a row lock.

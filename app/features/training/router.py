@@ -8,6 +8,7 @@ from pydantic import StringConstraints
 
 from app.core.auth.dependencies import CurrentUser
 from app.db.session import DatabaseSession
+from app.features.accounts import pictures as account_pictures
 from app.features.accounts.errors import (
     InvalidPicture,
     PictureMissing,
@@ -181,11 +182,13 @@ async def get_routine(
 async def post_routine(
     request: Request, user: CurrentUser, session: DatabaseSession, weight_unit: WeightUnit = "kg"
 ) -> RoutineResponse:
+    max_mb = account_pictures.max_image_upload_mb(request)
+    max_bytes = account_pictures.max_image_upload_bytes(request)
     try:
         data, file = await creation.parse_create(request)
         if file is None:
             return await service.create_routine(session, user.id, data, weight_unit)
-        image = await file.read(pictures.MAX_PICTURE_BYTES + 1)
+        image = await file.read(max_bytes + 1)
         return await pictures.create_with_picture(
             session,
             user.id,
@@ -194,17 +197,18 @@ async def post_routine(
             image,
             file.content_type,
             weight_unit,
+            max_bytes=max_bytes,
         )
     except InvalidSelection:
         raise HTTPException(422, "Exercise selection is unavailable") from None
     except TrainingNotFound:
         raise HTTPException(404, ROUTINE_NOT_FOUND_DETAIL) from None
     except PictureTooLarge:
-        raise HTTPException(413, PICTURE_TOO_LARGE_DETAIL) from None
+        raise HTTPException(413, f"Routine picture exceeds {max_mb} MiB limit") from None
     except UnsupportedPicture:
-        raise HTTPException(415, "Use a JPEG, PNG or WebP image") from None
+        raise HTTPException(415, account_pictures.UNSUPPORTED_PICTURE_DETAIL) from None
     except InvalidPicture:
-        raise HTTPException(422, "Use a valid image with at most 16 million pixels") from None
+        raise HTTPException(422, account_pictures.INVALID_PICTURE_DETAIL) from None
     except PictureStorageUnavailable:
         raise HTTPException(503, PICTURE_STORAGE_UNAVAILABLE_DETAIL) from None
     finally:
@@ -272,19 +276,27 @@ async def post_routine_picture(
     request: Request,
     file: UploadFile,
 ) -> RoutineResponse:
+    max_mb = account_pictures.max_image_upload_mb(request)
+    max_bytes = account_pictures.max_image_upload_bytes(request)
     try:
-        data = await file.read(pictures.MAX_PICTURE_BYTES + 1)
+        data = await file.read(max_bytes + 1)
         return await pictures.upload_picture(
-            session, user.id, routine_id, request.app.state.blob_storage, data, file.content_type
+            session,
+            user.id,
+            routine_id,
+            request.app.state.blob_storage,
+            data,
+            file.content_type,
+            max_bytes=max_bytes,
         )
     except TrainingNotFound:
         raise HTTPException(404, ROUTINE_NOT_FOUND_DETAIL) from None
     except PictureTooLarge:
-        raise HTTPException(413, PICTURE_TOO_LARGE_DETAIL) from None
+        raise HTTPException(413, f"Routine picture exceeds {max_mb} MiB limit") from None
     except UnsupportedPicture:
-        raise HTTPException(415, "Use a JPEG, PNG or WebP image") from None
+        raise HTTPException(415, account_pictures.UNSUPPORTED_PICTURE_DETAIL) from None
     except InvalidPicture:
-        raise HTTPException(422, "Use a valid image with at most 16 million pixels") from None
+        raise HTTPException(422, account_pictures.INVALID_PICTURE_DETAIL) from None
     except PictureStorageUnavailable:
         raise HTTPException(503, PICTURE_STORAGE_UNAVAILABLE_DETAIL) from None
     finally:
@@ -309,7 +321,9 @@ async def get_routine_picture(
             session, user.id, routine_id, request.app.state.blob_storage
         )
         return Response(
-            data, media_type="image/jpeg", headers={"Cache-Control": "private, no-store"}
+            data,
+            media_type=account_pictures.picture_media_type(data),
+            headers={"Cache-Control": "private, no-store"},
         )
     except TrainingNotFound, PictureMissing:
         raise HTTPException(404, "Routine picture not found") from None

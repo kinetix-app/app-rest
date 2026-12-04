@@ -63,7 +63,8 @@ class BlobStorage:
             raise ValueError(f"Container {name} must be private")
         return container
 
-    async def _upload_private_jpeg(self, container_name: str, name: str, data: bytes) -> None:
+    async def _upload_private_image(self, container_name: str, name: str, data: bytes) -> None:
+        content_type = "image/webp" if name.lower().endswith(".webp") else "image/jpeg"
         async with asyncio.timeout(self.settings.azure_storage_timeout_seconds):
             container = await self._private_container(container_name)
             await container.upload_blob(
@@ -71,16 +72,17 @@ class BlobStorage:
                 data,
                 overwrite=False,
                 content_settings=ContentSettings(
-                    content_type="image/jpeg", cache_control="private, no-store"
+                    content_type=content_type, cache_control="private, no-store"
                 ),
             )
 
     async def _read_private(self, container_name: str, name: str) -> bytes:
+        max_stored_bytes = max(5 * 1024 * 1024, self.settings.max_image_upload_bytes)
         async with asyncio.timeout(self.settings.azure_storage_timeout_seconds):
             container = await self._private_container(container_name)
             blob = container.get_blob_client(name)
             properties = await blob.get_blob_properties()
-            if properties.size > 5 * 1024 * 1024:
+            if properties.size > max_stored_bytes:
                 raise ValueError("Stored private image exceeds limit")
             download = await blob.download_blob()
             return await download.readall()
@@ -94,7 +96,7 @@ class BlobStorage:
                 pass
 
     async def upload_profile_picture(self, name: str, data: bytes) -> None:
-        await self._upload_private_jpeg(self.settings.azure_storage_profile_container, name, data)
+        await self._upload_private_image(self.settings.azure_storage_profile_container, name, data)
 
     async def read_profile_picture(self, name: str) -> bytes:
         return await self._read_private(self.settings.azure_storage_profile_container, name)
@@ -103,7 +105,7 @@ class BlobStorage:
         await self._delete_private(self.settings.azure_storage_profile_container, name)
 
     async def upload_post_media(self, name: str, data: bytes) -> None:
-        await self._upload_private_jpeg(self.settings.azure_storage_post_container, name, data)
+        await self._upload_private_image(self.settings.azure_storage_post_container, name, data)
 
     async def read_post_media(self, name: str) -> bytes:
         return await self._read_private(self.settings.azure_storage_post_container, name)

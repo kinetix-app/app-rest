@@ -469,7 +469,7 @@ media.
 | Route | Behavior |
 |---|---|
 | `GET /api/v1/posts?limit=20&before_id=` | Feed, newest first (ID descending). Limit 1–50. Pass the returned `next_before_id` as `before_id` for the next page; it is `null` on the last page. The cursor stays stable while new posts arrive. |
-| `POST /api/v1/posts` | `multipart/form-data`: optional `training_session_id`, `caption` (≤160 characters), `description` (≤2200 characters), `visibility` (`PUBLIC` default, `FRIENDS` or `PRIVATE`) and repeated `files` (0–5 JPEG/PNG/WebP images, ≤5 MiB each, ≤25 MiB per request). Trims both text fields. Returns 201 with the post. |
+| `POST /api/v1/posts` | `multipart/form-data`: optional `training_session_id`, `caption` (≤160 characters), `description` (≤2200 characters), `visibility` (`PUBLIC` default, `FRIENDS` or `PRIVATE`) and repeated `files` (0–5 raster images normalized to WebP, ≤`MAX_IMAGE_UPLOAD_MB` MiB each, default 5 MiB / 25 MiB per request). Trims both text fields. Returns 201 with the post. |
 | `GET /api/v1/posts/workout-options?selected_session_id=` | Up to five newest unshared completed workouts owned by the caller. Returns an eligible explicit selection separately, or null. |
 | `GET /api/v1/posts/{id}` | One visible post. |
 | `GET /api/v1/posts/{id}/workout` | The same title and totals with ordered exercises and recorded sets. Exercise image URLs are returned when the viewer can access the exercise. |
@@ -566,6 +566,7 @@ Copy the storage block from `.env.example` into an existing local `.env`. Azurit
 | `AZURE_STORAGE_MEDIA_BASE_URL` | Client-reachable account/CDN root, without container, credentials, query or SAS; used to build stored media URLs |
 | `AZURE_STORAGE_LOCAL_PUBLIC_READ` | Default false; `.env.example` enables blob-only anonymous reads for local demonstration; forbidden in production |
 | `AZURE_STORAGE_TIMEOUT_SECONDS` | Per-upload/container operation timeout, default 30 seconds; readiness uses `DATABASE_TIMEOUT_SECONDS` |
+| `MAX_IMAGE_UPLOAD_MB` | Maximum uploaded image size in MiB (`1`–`50`), default `5`; bounds profile, routine, league and post image uploads |
 | `AZURE_STORAGE_COMPOSE_CONNECTION_STRING` | Connection string for the local Compose API, using the Azurite service endpoint |
 | `AZURITE_PORT`, `AZURITE_BIND_ADDRESS` | Host publishing, defaults `10000` / `127.0.0.1` |
 
