@@ -47,7 +47,7 @@ async def patch_profile(
         403: {"description": ACCOUNT_ACCESS_DENIED},
         413: {"description": "Profile picture exceeds configured size limit"},
         415: {"description": pictures.UNSUPPORTED_PICTURE_DETAIL},
-        422: {"description": "Use a valid image with at most 16 million pixels"},
+        422: {"description": pictures.INVALID_PICTURE_DETAIL},
         503: {"description": "Profile picture storage is unavailable"},
     },
 )
@@ -72,7 +72,7 @@ async def post_profile_picture(
     except UnsupportedPicture:
         raise HTTPException(415, pictures.UNSUPPORTED_PICTURE_DETAIL) from None
     except InvalidPicture:
-        raise HTTPException(422, "Use a valid image with at most 16 million pixels") from None
+        raise HTTPException(422, pictures.INVALID_PICTURE_DETAIL) from None
     except PictureStorageUnavailable:
         raise HTTPException(503, "Profile picture storage is unavailable") from None
     finally:

@@ -208,7 +208,7 @@ async def post_routine(
     except UnsupportedPicture:
         raise HTTPException(415, account_pictures.UNSUPPORTED_PICTURE_DETAIL) from None
     except InvalidPicture:
-        raise HTTPException(422, "Use a valid image with at most 16 million pixels") from None
+        raise HTTPException(422, account_pictures.INVALID_PICTURE_DETAIL) from None
     except PictureStorageUnavailable:
         raise HTTPException(503, PICTURE_STORAGE_UNAVAILABLE_DETAIL) from None
     finally:
@@ -296,7 +296,7 @@ async def post_routine_picture(
     except UnsupportedPicture:
         raise HTTPException(415, account_pictures.UNSUPPORTED_PICTURE_DETAIL) from None
     except InvalidPicture:
-        raise HTTPException(422, "Use a valid image with at most 16 million pixels") from None
+        raise HTTPException(422, account_pictures.INVALID_PICTURE_DETAIL) from None
     except PictureStorageUnavailable:
         raise HTTPException(503, PICTURE_STORAGE_UNAVAILABLE_DETAIL) from None
     finally:

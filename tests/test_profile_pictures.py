@@ -92,8 +92,16 @@ def test_media_type_and_revision_support_legacy_jpeg_and_webp():
     assert blob_revision(None) is None
 
 
+def test_high_megapixel_phone_photo_is_accepted_and_resized():
+    phone_photo = picture_bytes("PNG", size=(6000, 4000))
+    normalized = normalize_picture(phone_photo, "image/png")
+    assert picture_media_type(normalized) == "image/webp"
+    with Image.open(BytesIO(normalized)) as image:
+        assert image.size == (1024, 683)
+
+
 def test_large_decoded_image_is_rejected():
-    large_picture = picture_bytes(size=(4001, 4000))
+    large_picture = picture_bytes(size=(8001, 8000))
     with pytest.raises(InvalidPicture):
         normalize_picture(large_picture, "image/png")
 

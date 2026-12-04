@@ -128,7 +128,7 @@ async def post_post(
     except UnsupportedPicture:
         raise HTTPException(415, pictures.UNSUPPORTED_PICTURE_DETAIL) from None
     except InvalidPicture:
-        raise HTTPException(422, "Use valid images with at most 16 million pixels") from None
+        raise HTTPException(422, "Use valid images with at most 64 million pixels") from None
     except MediaStorageUnavailable:
         raise HTTPException(503, STORAGE_UNAVAILABLE) from None
     finally:

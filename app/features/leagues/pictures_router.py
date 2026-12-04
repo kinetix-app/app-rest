@@ -37,7 +37,7 @@ def picture_http_error(
     if isinstance(error, UnsupportedPicture):
         return HTTPException(415, account_pictures.UNSUPPORTED_PICTURE_DETAIL)
     if isinstance(error, InvalidPicture):
-        return HTTPException(422, "Use a valid image with at most 16 million pixels")
+        return HTTPException(422, account_pictures.INVALID_PICTURE_DETAIL)
     return HTTPException(503, "League picture storage is unavailable")
 
 
@@ -48,7 +48,7 @@ def picture_http_error(
         404: {"description": "League not found"},
         413: {"description": "League picture exceeds configured size limit"},
         415: {"description": account_pictures.UNSUPPORTED_PICTURE_DETAIL},
-        422: {"description": "Use a valid image with at most 16 million pixels"},
+        422: {"description": account_pictures.INVALID_PICTURE_DETAIL},
         503: {"description": "League picture storage is unavailable"},
     },
 )

@@ -28,8 +28,10 @@ pillow_heif.register_heif_opener()
 
 DEFAULT_MAX_PICTURE_MB = 5
 MAX_PICTURE_BYTES = DEFAULT_MAX_PICTURE_MB * 1024 * 1024
+MAX_IMAGE_PIXELS = 64_000_000
 PICTURE_PATH = "/api/v1/me/profile/picture"
 UNSUPPORTED_PICTURE_DETAIL = "Unsupported image format"
+INVALID_PICTURE_DETAIL = "Use a valid image with at most 64 million pixels"
 ALLOWED_IMAGE_FORMATS = frozenset(
     {
         "AVIF",
@@ -93,7 +95,7 @@ def normalize_picture(
     max_side: int = 1024,
     max_bytes: int = MAX_PICTURE_BYTES,
 ) -> bytes:
-    """Decode a raster image up to 16MP, orient, resize to `max_side` px and save as WebP."""
+    """Decode a raster image up to 64MP, orient, resize to `max_side` px and save as WebP."""
     if len(data) > max_bytes:
         raise PictureTooLarge
     _validate_content_type(content_type)
@@ -103,7 +105,7 @@ def normalize_picture(
             with Image.open(BytesIO(data)) as source:
                 if source.format not in ALLOWED_IMAGE_FORMATS:
                     raise UnsupportedPicture
-                if source.width * source.height > 16_000_000 or max(source.size) > 16384:
+                if source.width * source.height > MAX_IMAGE_PIXELS or max(source.size) > 16384:
                     raise InvalidPicture
                 source.load()
                 oriented = ImageOps.exif_transpose(source)
@@ -113,7 +115,7 @@ def normalize_picture(
                 clean = Image.new("RGB", rgba.size, "white")
                 clean.paste(rgba, mask=rgba.getchannel("A"))
                 output = BytesIO()
-                clean.save(output, format="WEBP", quality=85, method=4)
+                clean.save(output, format="WEBP", quality=85, method=2)
                 return output.getvalue()
     except (
         OSError,
