@@ -3,6 +3,7 @@
 from collections.abc import Sequence
 
 import sqlalchemy as sa
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
@@ -11,6 +12,7 @@ from app.features.training.errors import InvalidSelection, TrainingNotFound
 from app.features.training.history import last_configurations
 from app.features.training.models import (
     exercise,
+    exercise_bookmark,
     routine,
     routine_exercise,
     routine_exercise_set,
@@ -18,6 +20,7 @@ from app.features.training.models import (
 )
 from app.features.training.schemas import (
     BodyPartList,
+    ExerciseBookmarkResponse,
     ExerciseConfiguration,
     ExercisePage,
     ExerciseResponse,
@@ -55,6 +58,20 @@ def selectable_exercise(user_id: int) -> ColumnElement[bool]:
     )
 
 
+_EXERCISE_SUMMARY_COLUMNS = tuple(
+    exercise.c[key] for key in ExerciseSummary.model_fields if key != "bookmarked"
+)
+
+
+def _is_bookmarked(user_id: int) -> ColumnElement[bool]:
+    return sa.exists(
+        sa.select(1).where(
+            exercise_bookmark.c.user_id == user_id,
+            exercise_bookmark.c.exercise_id == exercise.c.id,
+        )
+    )
+
+
 async def list_exercises(
     session: AsyncSession,
     user_id: int,
@@ -64,11 +81,17 @@ async def list_exercises(
     name: str | None = None,
     body_part: Sequence[str] | str | None = None,
     activity_type: str | None = None,
+    bookmarked: bool | None = None,
 ) -> ExercisePage:
     # Project only list-card data; instructions/media variants remain in detail.
-    query = sa.select(*(exercise.c[key] for key in ExerciseSummary.model_fields)).where(
+    is_bookmarked = _is_bookmarked(user_id)
+    query = sa.select(*_EXERCISE_SUMMARY_COLUMNS, is_bookmarked.label("bookmarked")).where(
         selectable_exercise(user_id)
     )
+    if bookmarked is True:
+        query = query.where(is_bookmarked)
+    elif bookmarked is False:
+        query = query.where(~is_bookmarked)
     if activity_type is not None:
         query = query.where(exercise.c.activity_type == activity_type)
     if name and name.strip():
@@ -126,7 +149,7 @@ async def get_exercise(session: AsyncSession, user_id: int, exercise_id: int) ->
     row = (
         (
             await session.execute(
-                sa.select(exercise).where(
+                sa.select(exercise, _is_bookmarked(user_id).label("bookmarked")).where(
                     exercise.c.id == exercise_id, selectable_exercise(user_id)
                 )
             )
@@ -137,6 +160,37 @@ async def get_exercise(session: AsyncSession, user_id: int, exercise_id: int) ->
     if row is None:
         raise TrainingNotFound
     return ExerciseResponse.model_validate(row)
+
+
+async def set_exercise_bookmark(
+    session: AsyncSession, user_id: int, exercise_id: int, bookmarked: bool
+) -> ExerciseBookmarkResponse:
+    try:
+        found = await session.scalar(
+            sa.select(exercise.c.id)
+            .where(exercise.c.id == exercise_id, selectable_exercise(user_id))
+            .with_for_update(read=True)
+        )
+        if found is None:
+            raise TrainingNotFound
+        if bookmarked:
+            await session.execute(
+                pg_insert(exercise_bookmark)
+                .values(user_id=user_id, exercise_id=exercise_id)
+                .on_conflict_do_nothing()
+            )
+        else:
+            await session.execute(
+                sa.delete(exercise_bookmark).where(
+                    exercise_bookmark.c.user_id == user_id,
+                    exercise_bookmark.c.exercise_id == exercise_id,
+                )
+            )
+        await session.commit()
+    except BaseException:
+        await session.rollback()
+        raise
+    return ExerciseBookmarkResponse(exercise_id=exercise_id, bookmarked=bookmarked)
 
 
 def _routine_summary_query(user_id: int):

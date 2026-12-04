@@ -38,6 +38,7 @@ from app.features.training.schemas import (
     DraftFinish,
     DraftResponse,
     DraftSnapshot,
+    ExerciseBookmarkResponse,
     ExerciseConfiguration,
     ExerciseHistoryPage,
     ExercisePage,
@@ -71,11 +72,12 @@ async def get_exercises(
     name: Annotated[str | None, Query(max_length=200)] = None,
     body_part: Annotated[list[BodyPart] | None, Query(max_length=30)] = None,
     activity_type: Literal["gym", "cardio"] | None = None,
+    bookmarked: bool | None = None,
     limit: Limit = 50,
     offset: Offset = 0,
 ) -> ExercisePage:
     return await service.list_exercises(
-        session, user.id, limit, offset, muscle_group, name, body_part, activity_type
+        session, user.id, limit, offset, muscle_group, name, body_part, activity_type, bookmarked
     )
 
 
@@ -95,6 +97,32 @@ async def get_exercise(
 ) -> ExerciseResponse:
     try:
         return await service.get_exercise(session, user.id, exercise_id)
+    except TrainingNotFound:
+        raise HTTPException(404, EXERCISE_NOT_FOUND_DETAIL) from None
+
+
+@router.put(
+    "/exercises/{exercise_id}/bookmark",
+    responses={404: {"description": EXERCISE_NOT_FOUND_DETAIL}},
+)
+async def put_exercise_bookmark(
+    exercise_id: ResourceId, user: CurrentUser, session: DatabaseSession
+) -> ExerciseBookmarkResponse:
+    try:
+        return await service.set_exercise_bookmark(session, user.id, exercise_id, True)
+    except TrainingNotFound:
+        raise HTTPException(404, EXERCISE_NOT_FOUND_DETAIL) from None
+
+
+@router.delete(
+    "/exercises/{exercise_id}/bookmark",
+    responses={404: {"description": EXERCISE_NOT_FOUND_DETAIL}},
+)
+async def delete_exercise_bookmark(
+    exercise_id: ResourceId, user: CurrentUser, session: DatabaseSession
+) -> ExerciseBookmarkResponse:
+    try:
+        return await service.set_exercise_bookmark(session, user.id, exercise_id, False)
     except TrainingNotFound:
         raise HTTPException(404, EXERCISE_NOT_FOUND_DETAIL) from None
 
