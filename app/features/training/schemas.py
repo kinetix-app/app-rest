@@ -249,6 +249,21 @@ class SessionCreate(InputModel):
         return self
 
 
+class SessionUpdate(InputModel):
+    title: str | None = Field(default=None, min_length=1, max_length=150)
+    exercises: list[CompletedExercise] | None = Field(default=None, min_length=1, max_length=500)
+
+    @model_validator(mode="after")
+    def validate_changes(self) -> Self:
+        if not self.model_fields_set:
+            raise ValueError("Supply title or exercises")
+        if any(getattr(self, key) is None for key in self.model_fields_set):
+            raise ValueError("Title and exercises cannot be null")
+        if self.exercises is not None and not any(item.sets for item in self.exercises):
+            raise ValueError("Record at least one set for an exercise")
+        return self
+
+
 class SessionExerciseResponse(BaseModel):
     id: int
     exercise_order: int
@@ -267,6 +282,7 @@ class SessionResponse(BaseModel):
     ended_at: datetime
     total_reps: int
     total_volume_kg: Decimal
+    has_closed_league_round: bool = False
     exercises: list[SessionExerciseResponse]
 
 

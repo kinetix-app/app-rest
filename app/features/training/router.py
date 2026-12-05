@@ -50,6 +50,7 @@ from app.features.training.schemas import (
     SessionCreate,
     SessionPage,
     SessionResponse,
+    SessionUpdate,
 )
 from app.features.training.units import WeightUnit
 
@@ -426,6 +427,28 @@ async def get_session(
         return await sessions.get_session(session, user.id, session_id, weight_unit)
     except TrainingNotFound:
         raise HTTPException(404, "Session not found") from None
+
+
+@router.patch(
+    "/sessions/{session_id}",
+    responses={
+        404: {"description": "Session not found"},
+        422: {"description": "Exercise selection or recorded set values are invalid"},
+    },
+)
+async def patch_session(
+    session_id: ResourceId,
+    data: SessionUpdate,
+    user: CurrentUser,
+    session: DatabaseSession,
+    weight_unit: WeightUnit = "kg",
+) -> SessionResponse:
+    try:
+        return await sessions.update_session(session, user.id, session_id, data, weight_unit)
+    except TrainingNotFound:
+        raise HTTPException(404, "Session not found") from None
+    except InvalidSelection:
+        raise HTTPException(422, "Exercise selection or recorded set values are invalid") from None
 
 
 @router.get("/session-drafts")

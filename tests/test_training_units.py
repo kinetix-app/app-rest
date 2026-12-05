@@ -5,7 +5,7 @@ from decimal import Decimal
 import pytest
 from pydantic import ValidationError
 
-from app.features.training.schemas import PlannedSet, WeightInput
+from app.features.training.schemas import PlannedSet, SessionUpdate, WeightInput
 from app.features.training.units import canonical_weight, display_weight
 
 
@@ -75,3 +75,40 @@ def test_unconfirmed_draft_rejects_incompatible_values_even_if_malformed():
     with pytest.raises(ValueError):
         value.validate_activity("cardio", incomplete=True)
     value.validate_activity("gym", incomplete=True)
+
+
+def test_session_update_validation_rules():
+    valid = SessionUpdate.model_validate(
+        {
+            "title": "  Push Day  ",
+            "exercises": [
+                {"exercise_id": 1, "sets": [{"reps": 10, "weight_kg": "60.50"}]},
+                {"exercise_id": 2, "sets": [{"duration_seconds": 600, "distance_km": "2.50"}]},
+            ],
+        }
+    )
+    assert valid.title == "Push Day"
+    assert len(valid.exercises) == 2
+
+    title_only = SessionUpdate.model_validate({"title": "Renamed"})
+    assert title_only.title == "Renamed"
+    assert title_only.exercises is None
+
+    for invalid in (
+        {},
+        {"title": None},
+        {"exercises": None},
+        {"title": "   "},
+        {"exercises": []},
+        {"exercises": [{"exercise_id": 1, "sets": []}]},
+        {
+            "title": "X",
+            "started_at": "2026-11-18T10:00:00Z",
+        },
+        {
+            "title": "X",
+            "ended_at": "2026-11-18T11:00:00Z",
+        },
+    ):
+        with pytest.raises(ValidationError):
+            SessionUpdate.model_validate(invalid)
