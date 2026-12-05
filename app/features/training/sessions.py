@@ -23,7 +23,6 @@ from app.features.training.models import (
 )
 from app.features.training.schemas import (
     DraftSnapshot,
-    ExerciseResponse,
     SessionCreate,
     SessionExerciseResponse,
     SessionPage,
@@ -31,7 +30,7 @@ from app.features.training.schemas import (
     SetResponse,
     WeightResponse,
 )
-from app.features.training.service import selectable_exercise
+from app.features.training.service import present_exercise, selectable_exercise
 from app.features.training.units import WeightUnit, display_weight
 
 
@@ -105,7 +104,7 @@ async def get_session(
     )
     # Historical visibility derives from the owned workout; catalogue visibility can change.
     exercises = {
-        value["id"]: ExerciseResponse.model_validate(value)
+        value["id"]: present_exercise(value)
         for value in (
             await session.execute(
                 sa.select(exercise).where(

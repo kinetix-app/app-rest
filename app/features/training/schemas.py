@@ -139,6 +139,7 @@ class ExerciseResponse(BaseModel):
     video_url: str | None
     gif_urls: dict[str, str] | None
     bookmarked: bool = False
+    is_custom: bool = False
 
 
 class SetResponse(BaseModel):
@@ -204,6 +205,67 @@ class ExerciseSummary(BaseModel):
     equipments: list[str] | None
     image_url: str | None
     bookmarked: bool = False
+    is_custom: bool = False
+
+
+def _normalize_body_parts(values: list[str]) -> list[str]:
+    seen: set[str] = set()
+    normalized: list[str] = []
+    for raw in values:
+        item = raw.strip()
+        if not item:
+            raise ValueError("Body parts must not be blank")
+        if len(item) > 100:
+            raise ValueError("Body part name must be at most 100 characters")
+        key = item.lower()
+        if key not in seen:
+            seen.add(key)
+            normalized.append(item)
+    return normalized
+
+
+class CustomExerciseCreate(InputModel):
+    name: str = Field(min_length=1, max_length=150)
+    overview: str | None = Field(default=None, max_length=1000)
+    activity_type: Literal["gym", "cardio"]
+    body_parts: list[str] = Field(default_factory=list, max_length=30)
+
+    @field_validator("overview", mode="after")
+    @classmethod
+    def blank_overview_as_none(cls, value: str | None) -> str | None:
+        return value or None
+
+    @field_validator("body_parts", mode="after")
+    @classmethod
+    def validate_body_parts(cls, value: list[str]) -> list[str]:
+        return _normalize_body_parts(value)
+
+
+class CustomExercisePatch(InputModel):
+    name: str | None = Field(default=None, min_length=1, max_length=150)
+    overview: str | None = Field(default=None, max_length=1000)
+    activity_type: Literal["gym", "cardio"] | None = None
+    body_parts: list[str] | None = Field(default=None, max_length=30)
+    remove_picture: bool = False
+
+    @field_validator("overview", mode="after")
+    @classmethod
+    def blank_overview_as_none(cls, value: str | None) -> str | None:
+        return value or None
+
+    @field_validator("body_parts", mode="after")
+    @classmethod
+    def validate_body_parts(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        return _normalize_body_parts(value)
+
+    @model_validator(mode="after")
+    def validate_non_null_fields(self) -> Self:
+        for key in ("name", "activity_type", "body_parts"):
+            if key in self.model_fields_set and getattr(self, key) is None:
+                raise ValueError(f"{key} cannot be null")
+        return self
 
 
 class ExerciseBookmarkResponse(BaseModel):

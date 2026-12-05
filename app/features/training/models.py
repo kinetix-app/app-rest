@@ -63,6 +63,8 @@ exercise = sa.Table(
     sa.Column("external_id", sa.Text(), nullable=True),
     sa.Column("imported_at", sa.DateTime(timezone=True), nullable=True),
     sa.Column("image_urls", postgresql.JSONB(), nullable=True),
+    sa.Column("picture_blob_name", sa.Text(), nullable=True),
+    sa.Column("deleted_at", sa.DateTime(timezone=True), nullable=True),
 )
 
 sa.Index(
