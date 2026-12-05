@@ -64,6 +64,11 @@ class Settings(DatabaseSettings):
     azure_storage_media_base_url: str | None = None
     azure_storage_local_public_read: bool = False
     azure_storage_timeout_seconds: float = Field(default=30, gt=0, le=120)
+    max_image_upload_mb: int = Field(default=5, ge=1, le=50)
+
+    @property
+    def max_image_upload_bytes(self) -> int:
+        return self.max_image_upload_mb * 1024 * 1024
 
     clerk_issuer: str | None = None
     clerk_secret_key: SecretStr | None = None

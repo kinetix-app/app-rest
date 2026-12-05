@@ -138,6 +138,7 @@ class ExerciseResponse(BaseModel):
     image_urls: dict[str, str] | None
     video_url: str | None
     gif_urls: dict[str, str] | None
+    bookmarked: bool = False
 
 
 class SetResponse(BaseModel):
@@ -202,6 +203,12 @@ class ExerciseSummary(BaseModel):
     target_muscles: list[str] | None
     equipments: list[str] | None
     image_url: str | None
+    bookmarked: bool = False
+
+
+class ExerciseBookmarkResponse(BaseModel):
+    exercise_id: int
+    bookmarked: bool
 
 
 class MuscleGroupList(BaseModel):

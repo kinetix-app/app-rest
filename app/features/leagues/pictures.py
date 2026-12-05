@@ -88,12 +88,16 @@ async def _save_settings(
 
 
 async def _upload_new_picture(
-    storage: BlobStorage | None, league_id: int, data: bytes, content_type: str | None
+    storage: BlobStorage | None,
+    league_id: int,
+    data: bytes,
+    content_type: str | None,
+    max_bytes: int = MAX_PICTURE_BYTES,
 ) -> str:
     if storage is None:
         raise PictureStorageUnavailable
-    normalized = await asyncio.to_thread(normalize_picture, data, content_type)
-    name = f"{_prefix(league_id)}{uuid4().hex}.jpg"
+    normalized = await asyncio.to_thread(normalize_picture, data, content_type, max_bytes=max_bytes)
+    name = f"{_prefix(league_id)}{uuid4().hex}.webp"
     try:
         await storage.upload_profile_picture(name, normalized)
     except BaseException as error:
@@ -111,6 +115,7 @@ async def create_with_picture(
     storage: BlobStorage | None,
     image: bytes,
     content_type: str | None,
+    max_bytes: int = MAX_PICTURE_BYTES,
 ) -> LeagueCreated:
     # Reserve the sequence value without inserting any rows. Upload outside the transaction.
     async with session.begin():
@@ -119,7 +124,7 @@ async def create_with_picture(
                 sa.select(sa.func.nextval(sa.func.pg_get_serial_sequence("league", "id")))
             )
         ).scalar_one()
-    name = await _upload_new_picture(storage, league_id, image, content_type)
+    name = await _upload_new_picture(storage, league_id, image, content_type, max_bytes=max_bytes)
     try:
         return await create_league(
             session, user_id, data, reserved_id=league_id, picture_blob_name=name
@@ -138,12 +143,13 @@ async def _save_with_picture(
     data: bytes,
     content_type: str | None,
     values: dict,
+    max_bytes: int = MAX_PICTURE_BYTES,
 ) -> LeagueDetail:
     async with session.begin():
         await require_league_admin(
             session, user_id, league_id, creator_only=not _COMPETITION_FIELDS.isdisjoint(values)
         )
-    name = await _upload_new_picture(storage, league_id, data, content_type)
+    name = await _upload_new_picture(storage, league_id, data, content_type, max_bytes=max_bytes)
     try:
         result, previous = await _save_settings(
             session, user_id, league_id, values | {"picture_blob_name": name}
@@ -162,8 +168,11 @@ async def upload_picture(
     storage: BlobStorage | None,
     data: bytes,
     content_type: str | None,
+    max_bytes: int = MAX_PICTURE_BYTES,
 ) -> LeagueDetail:
-    return await _save_with_picture(session, user_id, league_id, storage, data, content_type, {})
+    return await _save_with_picture(
+        session, user_id, league_id, storage, data, content_type, {}, max_bytes=max_bytes
+    )
 
 
 async def remove_picture(
@@ -184,13 +193,14 @@ async def update_configuration(
     storage: BlobStorage | None,
     image: bytes | None,
     content_type: str | None,
+    max_bytes: int = MAX_PICTURE_BYTES,
 ) -> LeagueDetail:
     values = data.model_dump(exclude={"remove_picture", "scoring_rules"}, exclude_unset=True)
     if "scoring_rules" in data.model_fields_set:
         values.update(data.scoring_rules.to_columns())
     if image is not None:
         return await _save_with_picture(
-            session, user_id, league_id, storage, image, content_type, values
+            session, user_id, league_id, storage, image, content_type, values, max_bytes=max_bytes
         )
     if data.remove_picture:
         values["picture_blob_name"] = None

@@ -7,6 +7,7 @@ from fastapi.responses import Response
 
 from app.core.auth.dependencies import CurrentUser
 from app.db.session import DatabaseSession
+from app.features.accounts import pictures
 from app.features.accounts.errors import InvalidPicture, PictureTooLarge, UnsupportedPicture
 from app.features.posts import service
 from app.features.posts.errors import (
@@ -23,7 +24,7 @@ from app.features.posts.errors import (
     WorkoutAlreadyShared,
     WorkoutUnavailable,
 )
-from app.features.posts.media import MAX_POST_IMAGE_BYTES, MAX_POST_IMAGES
+from app.features.posts.media import MAX_POST_IMAGES
 from app.features.posts.models import PostType, PostVisibility
 from app.features.posts.schemas import (
     MAX_POST_CAPTION,
@@ -87,13 +88,13 @@ async def post_post(
 ) -> PostResponse:
     uploads = files or []
     try:
+        max_mb = pictures.max_image_upload_mb(request)
+        max_bytes = pictures.max_image_upload_bytes(request)
         if len(uploads) > MAX_POST_IMAGES:
             raise HTTPException(422, TOO_MANY_IMAGES)
         if description is None and text and "description" not in await request.form():
             description = text
-        images = [
-            (await upload.read(MAX_POST_IMAGE_BYTES + 1), upload.content_type) for upload in uploads
-        ]
+        images = [(await upload.read(max_bytes + 1), upload.content_type) for upload in uploads]
         return await service.create_post(
             session,
             user.id,
@@ -106,6 +107,7 @@ async def post_post(
             post_type=PostType(post_type) if post_type is not None else None,
             visibility=PostVisibility(visibility),
             images=images,
+            max_image_bytes=max_bytes,
         )
     except EmptyPost:
         raise HTTPException(422, "Add a caption, description, photo or workout") from None
@@ -122,11 +124,11 @@ async def post_post(
     except InvalidPostTarget:
         raise HTTPException(422, "Invalid post target, type or visibility") from None
     except PictureTooLarge:
-        raise HTTPException(413, "Each image must be at most 5 MiB") from None
+        raise HTTPException(413, f"Each image must be at most {max_mb} MiB") from None
     except UnsupportedPicture:
-        raise HTTPException(415, "Use JPEG, PNG or WebP images") from None
+        raise HTTPException(415, pictures.UNSUPPORTED_PICTURE_DETAIL) from None
     except InvalidPicture:
-        raise HTTPException(422, "Use valid images with at most 16 million pixels") from None
+        raise HTTPException(422, "Use valid images with at most 64 million pixels") from None
     except MediaStorageUnavailable:
         raise HTTPException(503, STORAGE_UNAVAILABLE) from None
     finally:
@@ -300,5 +302,7 @@ async def get_media(
         raise HTTPException(503, STORAGE_UNAVAILABLE) from None
     # Blob names are never reused, so a viewer may cache an image briefly.
     return Response(
-        data, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"}
+        data,
+        media_type=pictures.picture_media_type(data),
+        headers={"Cache-Control": "private, max-age=3600"},
     )
