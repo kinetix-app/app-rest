@@ -1,6 +1,7 @@
 """Owned routine transactions and catalogue queries."""
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from typing import Any, Literal
 
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -43,8 +44,9 @@ from app.features.training.units import WeightUnit, display_weight
 
 def selectable_exercise(user_id: int) -> ColumnElement[bool]:
     # Nullable ownership is not publication. Only the explicit seed's global
-    # catalogue and the current account's gym exercises are selectable.
+    # catalogue and the current account's active exercises are selectable.
     return sa.and_(
+        exercise.c.deleted_at.is_(None),
         exercise.c.activity_type.in_(("gym", "cardio")),
         sa.or_(
             exercise.c.user_id == user_id,
@@ -58,8 +60,43 @@ def selectable_exercise(user_id: int) -> ColumnElement[bool]:
     )
 
 
-_EXERCISE_SUMMARY_COLUMNS = tuple(
-    exercise.c[key] for key in ExerciseSummary.model_fields if key != "bookmarked"
+def present_exercise_image_url(
+    exercise_id: int, image_url: str | None, picture_blob_name: str | None
+) -> str | None:
+    revision = blob_revision(picture_blob_name)
+    if revision:
+        return f"/api/v1/exercises/{exercise_id}/picture?v={revision}"
+    return image_url
+
+
+def present_exercise(row: Mapping[str, Any]) -> ExerciseResponse:
+    data = dict(row)
+    data["is_custom"] = data.get("user_id") is not None
+    data["image_url"] = present_exercise_image_url(
+        data["id"], data.get("image_url"), data.get("picture_blob_name")
+    )
+    return ExerciseResponse.model_validate(data)
+
+
+def present_exercise_summary(row: Mapping[str, Any]) -> ExerciseSummary:
+    data = dict(row)
+    data["is_custom"] = data.get("user_id") is not None
+    data["image_url"] = present_exercise_image_url(
+        data["id"], data.get("image_url"), data.get("picture_blob_name")
+    )
+    return ExerciseSummary.model_validate(data)
+
+
+_EXERCISE_SUMMARY_COLUMNS = (
+    exercise.c.id,
+    exercise.c.user_id,
+    exercise.c.name,
+    exercise.c.activity_type,
+    exercise.c.body_parts,
+    exercise.c.target_muscles,
+    exercise.c.equipments,
+    exercise.c.image_url,
+    exercise.c.picture_blob_name,
 )
 
 
@@ -82,12 +119,17 @@ async def list_exercises(
     body_part: Sequence[str] | str | None = None,
     activity_type: str | None = None,
     bookmarked: bool | None = None,
+    origin: Literal["catalogue", "custom"] | None = None,
 ) -> ExercisePage:
     # Project only list-card data; instructions/media variants remain in detail.
     is_bookmarked = _is_bookmarked(user_id)
     query = sa.select(*_EXERCISE_SUMMARY_COLUMNS, is_bookmarked.label("bookmarked")).where(
         selectable_exercise(user_id)
     )
+    if origin == "custom":
+        query = query.where(exercise.c.user_id == user_id)
+    elif origin == "catalogue":
+        query = query.where(exercise.c.user_id.is_(None))
     if bookmarked is True:
         query = query.where(is_bookmarked)
     elif bookmarked is False:
@@ -115,7 +157,7 @@ async def list_exercises(
         await session.execute(query.order_by(exercise.c.id).limit(limit).offset(offset))
     ).mappings()
     return ExercisePage(
-        items=[ExerciseSummary.model_validate(row) for row in rows], limit=limit, offset=offset
+        items=[present_exercise_summary(row) for row in rows], limit=limit, offset=offset
     )
 
 
@@ -159,7 +201,7 @@ async def get_exercise(session: AsyncSession, user_id: int, exercise_id: int) ->
     )
     if row is None:
         raise TrainingNotFound
-    return ExerciseResponse.model_validate(row)
+    return present_exercise(row)
 
 
 async def set_exercise_bookmark(
@@ -279,7 +321,7 @@ async def get_routine(
     )
     ids = [slot["id"] for slot in slots]
     exercises = {
-        row["id"]: ExerciseResponse.model_validate(row)
+        row["id"]: present_exercise(row)
         for row in (
             await session.execute(
                 sa.select(exercise).where(

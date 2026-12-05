@@ -76,8 +76,11 @@ from app.features.training.models import (
     session_exercise,
     training_session,
 )
-from app.features.training.schemas import ExerciseResponse
-from app.features.training.service import selectable_exercise
+from app.features.training.service import (
+    present_exercise,
+    present_exercise_image_url,
+    selectable_exercise,
+)
 from app.features.training.units import display_weight
 
 users = User.__table__
@@ -466,6 +469,9 @@ async def get_post_workout(session: AsyncSession, user_id: int, post_id: int) ->
             exercise.c.id.label("exercise_id"),
             exercise.c.name,
             sa.case((selectable_exercise(user_id), exercise.c.image_url)).label("image_url"),
+            sa.case((selectable_exercise(user_id), exercise.c.picture_blob_name)).label(
+                "picture_blob_name"
+            ),
             exercise_set.c.set_number,
             exercise_set.c.reps,
             exercise_set.c.weight_kg,
@@ -486,7 +492,12 @@ async def get_post_workout(session: AsyncSession, user_id: int, post_id: int) ->
         item = exercises.setdefault(
             row.id,
             WorkoutExercise(
-                exercise_id=row.exercise_id, name=row.name, image_url=row.image_url, sets=[]
+                exercise_id=row.exercise_id,
+                name=row.name,
+                image_url=present_exercise_image_url(
+                    row.exercise_id, row.image_url, row.picture_blob_name
+                ),
+                sets=[],
             ),
         )
         if row.set_number is not None:
@@ -512,7 +523,7 @@ async def get_workout_template(
     rows = await session.execute(
         sa.select(exercise).where(exercise.c.id.in_(ids), selectable_exercise(user_id))
     )
-    selectable = {row["id"]: ExerciseResponse.model_validate(row) for row in rows.mappings()}
+    selectable = {row["id"]: present_exercise(row) for row in rows.mappings()}
     exercises = []
     skipped = []
     for item in workout.detailed_exercises:
