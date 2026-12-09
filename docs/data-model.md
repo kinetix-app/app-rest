@@ -1,6 +1,6 @@
 # Kinetix database schema and ER diagram
 
-This diagram covers the 21 core tables; the eight Sprint 2 tables are described below (30 tables in the current migration chain, including `friendship`). Migrations are the runtime authority; [db-schema.sql](../db-schema.sql) is the companion schema reference, not a migration input. The chain converts existing UUID accounts to generated BIGINT IDs and adds workout retries and resumable snapshots. See the [README](../README.md) for implemented API behavior and verification. Existing account constraints are retained.
+This diagram covers the 21 core tables; the eight Sprint 2 tables are described below (the current migration chain also adds `friendship` and the Jam tables `jam`, `jam_participant` and `jam_link`). Migrations are the runtime authority; [db-schema.sql](../db-schema.sql) is the companion schema reference, not a migration input. The chain converts existing UUID accounts to generated BIGINT IDs and adds workout retries and resumable snapshots. See the [README](../README.md) for implemented API behavior and verification. Existing account constraints are retained.
 
 `BIGSERIAL` is shown as `bigint` with a generated-value note. All local keys/references use BIGINT. `PK` = primary key, `FK` = foreign key, `UK` = unique column. Nullable references allow zero or one parent; each parent can have zero or many children unless the child key is unique. Auth identity uniqueness applies to the issuer/subject pair. Category values are documented beside their VARCHAR columns in the SQL.
 

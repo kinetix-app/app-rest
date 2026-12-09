@@ -336,6 +336,8 @@ class DraftExercise(InputModel):
 
 class DraftSnapshot(InputModel):
     routine_id: EntityId | None = None
+    # Jam the workout belongs to; the account must participate. Finishing links it there.
+    jam_id: EntityId | None = None
     name: str = Field(min_length=1, max_length=150)
     started_at: AwareDatetime
     exercises: list[DraftExercise] = Field(max_length=500)
@@ -371,6 +373,7 @@ class LegacyDraftExercise(BaseModel):
 
 class DraftResponse(BaseModel):
     routine_id: EntityId | None = None
+    jam_id: EntityId | None = None
     name: str
     started_at: AwareDatetime
     exercises: list[LegacyDraftExercise]

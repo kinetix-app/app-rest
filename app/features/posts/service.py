@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.storage.azure import BlobStorage
 from app.features.accounts.models import Profile, User
+from app.features.jams.models import jam, jam_participant
 from app.features.leagues.membership import active_membership, eligible_at_close
 from app.features.leagues.models import league, league_member, league_round
 from app.features.leagues.result_models import league_result
@@ -22,6 +23,7 @@ from app.features.posts.errors import (
     CommentNotFound,
     EmptyPost,
     InvalidPostTarget,
+    JamMismatch,
     LeagueResultAlreadyShared,
     LeagueResultUnavailable,
     LeagueUnavailable,
@@ -63,6 +65,7 @@ from app.features.posts.schemas import (
     PostResponse,
     WorkoutDetail,
     WorkoutExercise,
+    WorkoutJam,
     WorkoutOptions,
     WorkoutSet,
     WorkoutSummary,
@@ -192,6 +195,7 @@ async def _workouts(session: AsyncSession, ids: set[int]) -> dict[int, WorkoutSu
             )
         ).all()
     }
+    jams = await _workout_jams(session, ids)
     result = {}
     for row in (
         await session.execute(
@@ -213,8 +217,108 @@ async def _workouts(session: AsyncSession, ids: set[int]) -> dict[int, WorkoutSu
             total_reps=int(total.total_reps) if total else 0,
             total_volume_kg=display_weight(Decimal(total.volume if total else 0), "kg"),
             exercises=names.get(row["id"], []),
+            jam=jams.get(row["id"]),
         )
     return result
+
+
+async def _workout_jams(session: AsyncSession, ids: set[int]) -> dict[int, WorkoutJam]:
+    """Jam of each workout linked to one, with the other participants as partners."""
+    links = (
+        await session.execute(
+            sa.select(
+                jam_participant.c.training_session_id,
+                jam_participant.c.user_id,
+                jam.c.id,
+                jam.c.title,
+            )
+            .join(jam, jam.c.id == jam_participant.c.jam_id)
+            .where(jam_participant.c.training_session_id.in_(ids))
+        )
+    ).all()
+    if not links:
+        return {}
+    members = (
+        await session.execute(
+            sa.select(jam_participant.c.jam_id, jam_participant.c.user_id)
+            .where(jam_participant.c.jam_id.in_({link.id for link in links}))
+            .order_by(jam_participant.c.joined_at, jam_participant.c.user_id)
+        )
+    ).all()
+    people = await _authors(session, {member.user_id for member in members})
+    return {
+        link.training_session_id: WorkoutJam(
+            id=link.id,
+            title=link.title,
+            partners=[
+                people[member.user_id]
+                for member in members
+                if member.jam_id == link.id and member.user_id != link.user_id
+            ],
+        )
+        for link in links
+    }
+
+
+async def workout_exercises(
+    session: AsyncSession, viewer_id: int, session_ids: set[int]
+) -> dict[int, list[WorkoutExercise]]:
+    """Recorded exercises and sets of completed workouts, in the order they were done.
+    Callers must already have checked that the viewer may see these workouts."""
+    exercises: dict[int, dict[int, WorkoutExercise]] = {}
+    if not session_ids:
+        return {}
+    rows = await session.execute(
+        sa.select(
+            session_exercise.c.session_id,
+            session_exercise.c.id,
+            exercise.c.id.label("exercise_id"),
+            exercise.c.name,
+            sa.case((selectable_exercise(viewer_id), exercise.c.image_url)).label("image_url"),
+            exercise_set.c.set_number,
+            exercise_set.c.reps,
+            exercise_set.c.weight_kg,
+            exercise_set.c.duration_seconds,
+            exercise_set.c.distance_km,
+        )
+        .join(exercise, exercise.c.id == session_exercise.c.exercise_id)
+        .outerjoin(exercise_set, exercise_set.c.session_exercise_id == session_exercise.c.id)
+        .where(session_exercise.c.session_id.in_(session_ids))
+        .order_by(
+            session_exercise.c.session_id,
+            session_exercise.c.exercise_order,
+            session_exercise.c.id,
+            exercise_set.c.set_number,
+            exercise_set.c.id,
+        )
+    )
+    for row in rows:
+        item = exercises.setdefault(row.session_id, {}).setdefault(
+            row.id,
+            WorkoutExercise(
+                exercise_id=row.exercise_id, name=row.name, image_url=row.image_url, sets=[]
+            ),
+        )
+        if row.set_number is not None:
+            item.sets.append(
+                WorkoutSet(
+                    set_number=row.set_number,
+                    reps=row.reps,
+                    weight_kg=None
+                    if row.weight_kg is None
+                    else display_weight(row.weight_kg, "kg"),
+                    duration_seconds=row.duration_seconds,
+                    distance_km=row.distance_km,
+                )
+            )
+    return {key: list(value.values()) for key, value in exercises.items()}
+
+
+def _shown_workout(summary: WorkoutSummary | None, jam_id: int | None) -> WorkoutSummary | None:
+    """A post shows its workout's Jam only when the author chose to when sharing."""
+    if summary is None or summary.jam is None or summary.jam.id == jam_id:
+        return summary
+    return summary.model_copy(update={"jam": None})
 
 
 def _league_result_base_query() -> sa.Select:
@@ -387,7 +491,7 @@ async def _hydrate(
                 type=row["type"],
                 created_at=row["created_at"],
                 author=authors[row["user_id"]],
-                workout=workouts.get(row["training_session_id"]),
+                workout=_shown_workout(workouts.get(row["training_session_id"]), row["jam_id"]),
                 league_id=row["league_id"],
                 league_name=league_names.get(row["league_id"]),
                 league_result=(
@@ -459,49 +563,8 @@ async def get_post_workout(session: AsyncSession, user_id: int, post_id: int) ->
     summary = (await _workouts(session, {session_id})).get(session_id) if session_id else None
     if summary is None:
         raise PostNotFound
-    exercises: dict[int, WorkoutExercise] = {}
-    rows = await session.execute(
-        sa.select(
-            session_exercise.c.id,
-            exercise.c.id.label("exercise_id"),
-            exercise.c.name,
-            sa.case((selectable_exercise(user_id), exercise.c.image_url)).label("image_url"),
-            exercise_set.c.set_number,
-            exercise_set.c.reps,
-            exercise_set.c.weight_kg,
-            exercise_set.c.duration_seconds,
-            exercise_set.c.distance_km,
-        )
-        .join(exercise, exercise.c.id == session_exercise.c.exercise_id)
-        .outerjoin(exercise_set, exercise_set.c.session_exercise_id == session_exercise.c.id)
-        .where(session_exercise.c.session_id == session_id)
-        .order_by(
-            session_exercise.c.exercise_order,
-            session_exercise.c.id,
-            exercise_set.c.set_number,
-            exercise_set.c.id,
-        )
-    )
-    for row in rows:
-        item = exercises.setdefault(
-            row.id,
-            WorkoutExercise(
-                exercise_id=row.exercise_id, name=row.name, image_url=row.image_url, sets=[]
-            ),
-        )
-        if row.set_number is not None:
-            item.sets.append(
-                WorkoutSet(
-                    set_number=row.set_number,
-                    reps=row.reps,
-                    weight_kg=None
-                    if row.weight_kg is None
-                    else display_weight(row.weight_kg, "kg"),
-                    duration_seconds=row.duration_seconds,
-                    distance_km=row.distance_km,
-                )
-            )
-    return WorkoutDetail(**summary.model_dump(), detailed_exercises=list(exercises.values()))
+    exercises = (await workout_exercises(session, user_id, {session_id})).get(session_id, [])
+    return WorkoutDetail(**summary.model_dump(), detailed_exercises=exercises)
 
 
 async def get_workout_template(
@@ -573,6 +636,23 @@ async def _require_shareable(
         sa.select(post.c.id).where(post.c.training_session_id == training_session_id)
     ):
         raise WorkoutAlreadyShared
+
+
+async def _require_jam(
+    session: AsyncSession, user_id: int, training_session_id: int | None, jam_id: int | None
+) -> None:
+    """A post may name a Jam only when its workout is the author's workout for that Jam."""
+    if jam_id is None:
+        return
+    linked = await session.scalar(
+        sa.select(jam_participant.c.jam_id).where(
+            jam_participant.c.jam_id == jam_id,
+            jam_participant.c.user_id == user_id,
+            jam_participant.c.training_session_id == training_session_id,
+        )
+    )
+    if training_session_id is None or linked is None:
+        raise JamMismatch
 
 
 async def _upload_post_images(
@@ -787,6 +867,7 @@ async def create_post(
     training_session_id: int | None,
     visibility: PostVisibility,
     images: Sequence[tuple[bytes, str | None]],
+    jam_id: int | None = None,
     league_id: int | None = None,
     league_result_id: int | None = None,
     post_type: PostType | None = None,
@@ -798,6 +879,8 @@ async def create_post(
         and not (caption or description or images)
     ):
         raise EmptyPost
+    if training_session_id is None and jam_id is not None:
+        raise JamMismatch
     normalized = [
         await asyncio.to_thread(normalize_post_image, *image, max_bytes=max_image_bytes)
         for image in images
@@ -823,6 +906,7 @@ async def create_post(
                 visibility=visibility,
                 lock=False,
             )
+            await _require_jam(session, user_id, training_session_id, jam_id)
             await session.commit()
         except BaseException:
             await session.rollback()
@@ -848,6 +932,7 @@ async def create_post(
                 visibility=visibility,
                 type=resolved_type,
                 training_session_id=training_session_id,
+                jam_id=jam_id,
                 league_id=effective_league_id,
                 league_result_id=league_result_id,
             )

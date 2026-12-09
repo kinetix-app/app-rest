@@ -7,6 +7,7 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.features.accounts.models import User
+from app.features.jams import service as jams
 from app.features.training import sessions
 from app.features.training.errors import IdempotencyConflict, InvalidSelection, TrainingNotFound
 from app.features.training.models import routine, session_draft, training_session
@@ -65,6 +66,9 @@ async def save_draft(
     session: AsyncSession, user_id: int, key: UUID, data: DraftSnapshot
 ) -> DraftResponse:
     snapshot = data.model_dump(mode="json")
+    if snapshot["jam_id"] is None:
+        # Keep solo snapshots identical to those saved before Jams existed.
+        del snapshot["jam_id"]
     snapshot["started_at"] = data.started_at.astimezone(UTC).isoformat()
     try:
         await lock_account(session, user_id)
@@ -77,7 +81,11 @@ async def save_draft(
                 await session.commit()
                 return result
             original = present(row)
-            if original.started_at != data.started_at or original.routine_id != data.routine_id:
+            if (
+                original.started_at != data.started_at
+                or original.routine_id != data.routine_id
+                or original.jam_id != data.jam_id
+            ):
                 raise IdempotencyConflict
         else:
             if await session.scalar(
@@ -94,6 +102,8 @@ async def save_draft(
                 raise IdempotencyConflict
         # Validate private catalogue access and session-level routine origin before saving.
         await sessions.validate_sources(session, user_id, data)
+        if data.jam_id is not None and not await jams.is_participant(session, user_id, data.jam_id):
+            raise InvalidSelection
         if row is None:
             await session.execute(
                 session_draft.insert().values(
@@ -206,6 +216,8 @@ async def finish_draft(
         result, _ = await sessions.create_session(session, user_id, completed, unit, commit=False)
         if data.update_routine:
             await replace_routine_from_session(session, user_id, result)
+        if snapshot.jam_id is not None:
+            await jams.record_workout(session, user_id, snapshot.jam_id, result.id)
         await session.execute(
             session_draft.update()
             .where(session_draft.c.id == row["id"])

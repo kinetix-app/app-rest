@@ -216,6 +216,7 @@ async def test_share_workout_with_images_feed_and_media(posts_api):
         "total_reps": 23,
         "total_volume_kg": "1312.50",
         "exercises": ["Catalogue 0", "Catalogue 1"],
+        "jam": None,
     }
     media = created["media"]
     assert [item["order"] for item in media] == [1, 2]

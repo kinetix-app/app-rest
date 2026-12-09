@@ -388,6 +388,41 @@ CREATE TABLE league_result (
     FOREIGN KEY (league_id, round_id) REFERENCES league_round (league_id, id)
 );
 
+
+-- Friends doing the same workout together, joined through a shared link.
+CREATE TABLE jam (
+    id BIGSERIAL PRIMARY KEY,
+    creator_id BIGINT NOT NULL REFERENCES users(id),
+    -- Creator's routine every participant performs
+    routine_id BIGINT NOT NULL REFERENCES routine(id),
+    -- Routine name when created
+    title VARCHAR(150) NOT NULL,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
+    -- Links and joining stop at this instant (24 hours after creation)
+    expires_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    -- Set when the creator ends the Jam before it expires
+    ended_at TIMESTAMP WITH TIME ZONE
+);
+CREATE INDEX ix_jam_creator_id ON jam (creator_id);
+
+CREATE TABLE jam_participant (
+    jam_id BIGINT NOT NULL REFERENCES jam(id),
+    user_id BIGINT NOT NULL REFERENCES users(id),
+    joined_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
+    -- The participant's own completed workout for this Jam
+    training_session_id BIGINT UNIQUE REFERENCES training_session(id),
+    PRIMARY KEY (jam_id, user_id)
+);
+CREATE INDEX ix_jam_participant_user_id ON jam_participant (user_id);
+
+CREATE TABLE jam_link (
+    -- SHA-256 of the link token
+    token_hash VARCHAR(64) PRIMARY KEY,
+    jam_id BIGINT NOT NULL REFERENCES jam(id),
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL
+);
+CREATE INDEX ix_jam_link_jam_id ON jam_link (jam_id);
+
 -- Posts, media, likes and comments. Posts may share completed workouts or saved league results.
 CREATE TABLE post (
     id BIGSERIAL PRIMARY KEY,
@@ -405,6 +440,8 @@ CREATE TABLE post (
     league_id BIGINT REFERENCES league(id),
     -- Shared saved round result; at most one post per user and result
     league_result_id BIGINT,
+    -- Jam the shared workout was done in, shown on the post when the author chose to
+    jam_id BIGINT REFERENCES jam(id),
     FOREIGN KEY (league_id, league_result_id) REFERENCES league_result (league_id, id),
     UNIQUE (user_id, league_result_id)
 );
