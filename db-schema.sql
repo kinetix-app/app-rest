@@ -323,6 +323,40 @@ CREATE UNIQUE INDEX ix_session_draft_active_user ON session_draft (user_id)
     WHERE completed_session_id IS NULL;
 
 -- Sprint 2 posts and leagues. The posts API shares completed workouts; leagues remain feature work.
+-- Friends doing the same workout together, joined through a shared link.
+CREATE TABLE jam (
+    id BIGSERIAL PRIMARY KEY,
+    creator_id BIGINT NOT NULL REFERENCES users(id),
+    -- Creator's routine every participant performs
+    routine_id BIGINT NOT NULL REFERENCES routine(id),
+    -- Routine name when created
+    title VARCHAR(150) NOT NULL,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
+    -- Links and joining stop at this instant (24 hours after creation)
+    expires_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    -- Set when the creator ends the Jam before it expires
+    ended_at TIMESTAMP WITH TIME ZONE
+);
+CREATE INDEX ix_jam_creator_id ON jam (creator_id);
+
+CREATE TABLE jam_participant (
+    jam_id BIGINT NOT NULL REFERENCES jam(id),
+    user_id BIGINT NOT NULL REFERENCES users(id),
+    joined_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
+    -- The participant's own completed workout for this Jam
+    training_session_id BIGINT UNIQUE REFERENCES training_session(id),
+    PRIMARY KEY (jam_id, user_id)
+);
+CREATE INDEX ix_jam_participant_user_id ON jam_participant (user_id);
+
+CREATE TABLE jam_link (
+    -- SHA-256 of the link token
+    token_hash VARCHAR(64) PRIMARY KEY,
+    jam_id BIGINT NOT NULL REFERENCES jam(id),
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL
+);
+CREATE INDEX ix_jam_link_jam_id ON jam_link (jam_id);
+
 CREATE TABLE post (
     id BIGSERIAL PRIMARY KEY,
     text TEXT NOT NULL,
@@ -334,7 +368,9 @@ CREATE TABLE post (
     type VARCHAR(14) NOT NULL,
     -- Shared completed workout; set for SESSION posts, at most one post per workout
     training_session_id BIGINT UNIQUE REFERENCES training_session(id),
-    caption VARCHAR(160) DEFAULT '' NOT NULL
+    caption VARCHAR(160) DEFAULT '' NOT NULL,
+    -- Jam the shared workout was done in, shown on the post when the author chose to
+    jam_id BIGINT REFERENCES jam(id)
 );
 
 CREATE TABLE file (

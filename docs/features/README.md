@@ -12,6 +12,7 @@ Update the relevant page whenever a feature changes.
 | [Nutrition](nutrition.md) | Owned foods/recipes, nutrition goals, meal logging and daily summaries have API and persistence. |
 | Posts | Persistence only; no social API/business rules. |
 | [FriendsLeague](leagues.md) | Authenticated membership/invitations, fixed integer scoring, round/general standings, persisted results and member acknowledgements. |
+| Jams | Create a Jam on a routine, share friends-only links valid while it is open (24 h max), join, start the shared workout and link each participant's completed workout. See the [README](../../README.md#jams-kinetix-035). |
 | [Training](training.md) | Catalogue/routines, completed sessions, idempotency, resumable drafts, history and media seeding are implemented. |
 
 The [backend README](../../README.md) remains the source for setup and runtime commands.

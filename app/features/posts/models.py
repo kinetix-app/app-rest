@@ -58,6 +58,13 @@ post = sa.Table(
         comment="Shared completed workout; set for SESSION posts, at most one post per workout",
     ),
     sa.Column("caption", sa.String(160), nullable=False, server_default=""),
+    sa.Column(
+        "jam_id",
+        sa.BigInteger(),
+        sa.ForeignKey("jam.id"),
+        nullable=True,
+        comment="Jam the shared workout was done in, shown on the post when the author chose to",
+    ),
 )
 
 file = sa.Table(

@@ -20,6 +20,14 @@ class PostAuthor(BaseModel):
     has_picture: bool = False
 
 
+class WorkoutJam(BaseModel):
+    """The Jam a workout was done in, with the other people who joined it."""
+
+    id: int
+    title: str
+    partners: list[PostAuthor]
+
+
 class WorkoutSummary(BaseModel):
     """Deterministic totals of the shared completed workout."""
 
@@ -35,6 +43,9 @@ class WorkoutSummary(BaseModel):
     # Sum of reps x weight_kg over recorded sets, rounded half-up to 0.01 kg.
     total_volume_kg: Decimal
     exercises: list[str]
+    # Set when the workout was done in a Jam. On posts it appears only when the author chose
+    # to show it; in workout options it lets the composer offer that choice.
+    jam: WorkoutJam | None = None
 
 
 class WorkoutOptions(BaseModel):

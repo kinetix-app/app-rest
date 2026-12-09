@@ -549,6 +549,43 @@ Revision `20261120_03` adds the `friendship` table (indexed on `user_high_id`; t
 key covers `user_low_id`) and documents the `FRIENDS` visibility. Downgrading turns
 friends-only posts into private posts so they never widen their audience.
 
+## Jams (Kinetix-035)
+
+A Jam lets friends do the same workout together. The creator picks one of their routines
+(with at least one exercise), becomes the first participant and gets a link. The app turns
+the returned token into its `/jam/{token}` page (`kinetix://jam/{token}` on devices).
+
+**Link rules (DEC-05 as agreed for this feature).** A link works while its Jam is open: until
+the creator ends it, and at most 24 hours after it was created (`expires_at`). Only the
+creator's accepted friends can join; anyone else gets 403 and cannot see the Jam. Unknown
+tokens return 404 and closed Jams return 410. Only the SHA-256 of each token is stored, so
+a token is shown once; the creator can request more links while the Jam is open, and every
+link stops working when the Jam closes. Joining is idempotent, only adds membership and
+never publishes a post or starts a workout.
+
+| Route | Behavior |
+|---|---|
+| `POST /api/v1/jams` | JSON `{"routine_id": 1}`. Returns `{jam, link: {token, expires_at}}` (201). 422 unless it is the caller's routine with at least one exercise. |
+| `GET /api/v1/jams` | The caller's 20 most recent Jams, newest first. |
+| `GET /api/v1/jams/{id}` | Participants only (404 otherwise). Title, creator, `expires_at`, `ended_at`, `is_open`, `is_creator`, participants with `finished`, and the caller's `my_session_id`. |
+| `POST /api/v1/jams/{id}/links` | Creator only (403). Another link for an open Jam (410 once closed). |
+| `POST /api/v1/jams/{id}/end` | Creator only (403). Closes the Jam; ending again keeps the first `ended_at`. |
+| `GET /api/v1/jams/{id}/progress` | Participants only. Each participant's `status` (`joined`, `training`, `finished`) and recorded `exercises` with their sets: the confirmed sets of their Jam draft while they train (drafts sync each confirmed set), then their completed workout. |
+| `GET /api/v1/jams/{id}/workout` | Participants only, open Jam (410 otherwise). The routine as `{title, exercises, skipped_exercises}`: exercises the caller cannot use are listed as skipped. 404 once the creator deleted the routine. |
+| `GET /api/v1/jam-invitations/{token}` | Preview before joining: title, creator, participant count, `expires_at`, `already_joined`. 404/410/403 as above. |
+| `POST /api/v1/jam-invitations/{token}/join` | Adds the caller and returns the Jam. 404/410/403 as above. |
+
+**Each participant's own workout.** A workout started from a Jam is saved as a normal draft
+with `jam_id` (see [resumable workout drafts](#resumable-workout-drafts)); the account must
+participate in that Jam (422 otherwise) and `jam_id` cannot change once saved (409).
+Finishing the draft creates the participant's own completed workout and links their first
+one to the Jam, which then reports them as `finished`.
+
+**Sharing as done together.** Workout options and post workouts include `jam: {id, title, partners}` when the workout was done in a Jam (partners are the other participants). `POST /api/v1/posts` accepts an optional `jam_id`; it must be the Jam that workout belongs to (422 otherwise). Posts show `workout.jam` only when the author sent that `jam_id`, otherwise it is null.
+
+Revision `20261203_01` adds `jam`, `jam_participant` (indexed on `user_id`, unique
+`training_session_id`), `jam_link` (indexed on `jam_id`) and the nullable `post.jam_id`.
+
 ## Exercise catalogue and media seeding
 
 [Issue #16](https://github.com/kinetix-app/app-rest/issues/16) adds an explicit seed operation; startup and migrations never download or import exercise data. The external [exercices repository](https://github.com/kinetix-app/exercices) contains an ExerciseDB V2 export: `index.json` maps 200 provider IDs to directories, each containing `data.json`, `video.mp4` and four JPEG variants under `images/` (`360p.jpg`, `480p.jpg`, `720p.jpg`, `1080p.jpg`). The supplied snapshot totals 200 exercises and 1,000 media files. Keep this repository and its media outside the backend Git/build context, and retain its source attribution and usage terms. The seed command reads only local assets, without provider network requests.
@@ -622,7 +659,7 @@ PostgreSQL seed tests use isolated test-owned schemas. Blob integration tests cr
 ## Resumable workout drafts
 
 `PUT /api/v1/session-drafts/{client_session_id}` saves an owned snapshot with `name`,
-`routine_id`, timezone-aware `started_at`, and ordered `exercises`. Exercises include a
+`routine_id`, optional `jam_id`, timezone-aware `started_at`, and ordered `exercises`. Exercises include a
 UUID `client_id`, `exercise_id` and ordered `sets`; each set includes a UUID `client_id`,
 nullable `reps` and `weight`, and `completed`. Confirmed sets require positive repetitions
 and an explicit weight measurement. Invalid unconfirmed values are normalized to null.
