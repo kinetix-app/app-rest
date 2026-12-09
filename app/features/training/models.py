@@ -73,6 +73,16 @@ sa.Index(
     postgresql_where=sa.text("user_id IS NULL AND external_id IS NOT NULL AND source <> 'manual'"),
 )
 
+exercise_bookmark = sa.Table(
+    "exercise_bookmark",
+    Base.metadata,
+    sa.Column("user_id", sa.BigInteger(), sa.ForeignKey(USER_ID_FOREIGN_KEY), primary_key=True),
+    sa.Column("exercise_id", sa.BigInteger(), sa.ForeignKey("exercise.id"), primary_key=True),
+    sa.Column(
+        "created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()
+    ),
+)
+
 routine = sa.Table(
     "routine",
     Base.metadata,

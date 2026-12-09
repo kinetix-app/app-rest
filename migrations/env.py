@@ -13,7 +13,10 @@ from app.features.accounts import models  # noqa: F401
 from app.features.goals import models as goal_models  # noqa: F401
 from app.features.jams import models as jam_models  # noqa: F401
 from app.features.leagues import models as league_models  # noqa: F401
-from app.features.leagues import result_models  # noqa: F401
+from app.features.leagues import (
+    penalties,  # noqa: F401
+    result_models,  # noqa: F401
+)
 from app.features.nutrition import models as nutrition_models  # noqa: F401
 from app.features.posts import models as post_models  # noqa: F401
 from app.features.social import models as social_models  # noqa: F401

@@ -33,6 +33,22 @@ class WorkoutAlreadyShared(PostError):
     """The completed workout already has a post."""
 
 
+class LeagueUnavailable(PostError):
+    """The league is missing or the account is not an active member."""
+
+
+class LeagueResultUnavailable(PostError):
+    """The saved league result is missing or not eligible to be shared by this account."""
+
+
+class LeagueResultAlreadyShared(PostError):
+    """This account has already shared the selected league result."""
+
+
+class InvalidPostTarget(PostError):
+    """Incompatible post target, type or visibility combination."""
+
+
 class MediaMissing(PostError):
     """The requested post image does not exist."""
 

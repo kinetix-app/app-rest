@@ -588,6 +588,7 @@ async def test_catalogue_groups_name_search_and_summary_projection(training_api)
         "target_muscles",
         "equipments",
         "image_url",
+        "bookmarked",
     }
     literal = await api.client.get("/api/v1/exercises", auth=api.alice, params={"name": "%_"})
     assert [item["id"] for item in literal.json()["items"]] == [api.own]
@@ -1503,7 +1504,7 @@ async def test_private_routine_cover_isolation_replacement_and_rollback(training
         ).status_code == 422
         assert (
             await api.client.post(
-                path, auth=api.alice, files={"file": ("bad.gif", b"bad", "image/gif")}
+                path, auth=api.alice, files={"file": ("bad.svg", b"<svg/>", "image/svg+xml")}
             )
         ).status_code == 415
         assert (
@@ -1659,7 +1660,7 @@ async def test_multipart_routine_create_image_is_atomic_and_private(training_api
 
     try:
         assert (await create_multipart(picture=b"bad")).status_code == 422
-        assert (await create_multipart(mime="image/gif")).status_code == 415
+        assert (await create_multipart(mime="image/svg+xml")).status_code == 415
         assert (await create_multipart(picture=b"x" * (5 * 1024 * 1024 + 1))).status_code == 413
         assert (await create_multipart(payload={**content, "name": ""})).status_code == 422
         assert (
@@ -1699,7 +1700,7 @@ async def test_multipart_routine_create_image_is_atomic_and_private(training_api
         assert (await api.client.get(f"{path}/{saved['id']}", auth=api.alice)).json() == saved
         picture = await api.client.get(saved["image_url"], auth=api.alice)
         assert picture.status_code == 200
-        assert picture.headers["content-type"] == "image/jpeg"
+        assert picture.headers["content-type"] == "image/webp"
         assert (await api.client.get(saved["image_url"], auth=api.bob)).status_code == 404
         assert (await api.client.get(saved["image_url"])).status_code == 401
         names = [blob.name async for blob in container.list_blobs()]
@@ -2225,3 +2226,114 @@ async def test_evolution_combines_persisted_units_and_excludes_uncompleted_sets(
             .all()
         )
     assert after == before
+
+
+async def test_exercise_bookmarks_toggle_filter_and_account_isolation(training_api):
+    api = training_api
+    # Initially nothing is bookmarked.
+    initial = (await api.client.get("/api/v1/exercises", auth=api.alice)).json()["items"]
+    assert initial
+    assert all(row["bookmarked"] is False for row in initial)
+    assert (
+        await api.client.get("/api/v1/exercises", auth=api.alice, params={"bookmarked": "true"})
+    ).json()["items"] == []
+
+    # Unauthenticated bookmark mutations are rejected.
+    for method in ("PUT", "DELETE"):
+        assert (
+            await api.client.request(method, f"/api/v1/exercises/{api.catalogue[0]}/bookmark")
+        ).status_code == 401
+
+    # PUT bookmark is idempotent and persists across list and detail endpoints.
+    first, second = api.catalogue[0], api.catalogue[1]
+    for _ in range(2):
+        saved = await api.client.put(f"/api/v1/exercises/{first}/bookmark", auth=api.alice)
+        assert saved.status_code == 200
+        assert saved.json() == {"exercise_id": first, "bookmarked": True}
+
+    second_saved = await api.client.put(f"/api/v1/exercises/{second}/bookmark", auth=api.alice)
+    assert second_saved.json() == {
+        "exercise_id": second,
+        "bookmarked": True,
+    }
+    assert (
+        await api.client.put(f"/api/v1/exercises/{api.own}/bookmark", auth=api.alice)
+    ).status_code == 200
+
+    # List reflects bookmarked flags and filters combinably with body_part, name, and pagination.
+    listed = (await api.client.get("/api/v1/exercises", auth=api.alice)).json()["items"]
+    bookmarked_by_id = {row["id"]: row["bookmarked"] for row in listed}
+    assert bookmarked_by_id[first] is True
+    assert bookmarked_by_id[second] is True
+    assert bookmarked_by_id[api.own] is True
+    assert bookmarked_by_id[api.catalogue[2]] is False
+
+    saved_only = (
+        await api.client.get("/api/v1/exercises", auth=api.alice, params={"bookmarked": "true"})
+    ).json()["items"]
+    assert [row["id"] for row in saved_only] == [first, second, api.own]
+    assert all(row["bookmarked"] is True for row in saved_only)
+
+    unsaved_only = (
+        await api.client.get("/api/v1/exercises", auth=api.alice, params={"bookmarked": "false"})
+    ).json()["items"]
+    assert all(row["bookmarked"] is False for row in unsaved_only)
+    assert first not in {row["id"] for row in unsaved_only}
+
+    combined = (
+        await api.client.get(
+            "/api/v1/exercises",
+            auth=api.alice,
+            params={"bookmarked": "true", "body_part": ["CHEST"], "name": "Catalogue"},
+        )
+    ).json()["items"]
+    assert [row["id"] for row in combined] == [first]
+
+    paged = (
+        await api.client.get(
+            "/api/v1/exercises",
+            auth=api.alice,
+            params={"bookmarked": "true", "limit": 1, "offset": 1},
+        )
+    ).json()["items"]
+    assert [row["id"] for row in paged] == [second]
+
+    detail = (await api.client.get(f"/api/v1/exercises/{first}", auth=api.alice)).json()
+    assert detail["bookmarked"] is True
+
+    # Two-account isolation: Bob does not see Alice's bookmarks or private exercise.
+    bob_list = (await api.client.get("/api/v1/exercises", auth=api.bob)).json()["items"]
+    assert all(row["bookmarked"] is False for row in bob_list)
+    assert (
+        await api.client.get("/api/v1/exercises", auth=api.bob, params={"bookmarked": "true"})
+    ).json()["items"] == []
+    assert (await api.client.get(f"/api/v1/exercises/{first}", auth=api.bob)).json()[
+        "bookmarked"
+    ] is False
+    for method in ("PUT", "DELETE"):
+        assert (
+            await api.client.request(method, f"/api/v1/exercises/{api.own}/bookmark", auth=api.bob)
+        ).status_code == 404
+
+    # Non-selectable and missing exercises return 404 for both PUT and DELETE.
+    for resource_id in (api.private, api.unowned, api.running, 999999):
+        for method in ("PUT", "DELETE"):
+            assert (
+                await api.client.request(
+                    method, f"/api/v1/exercises/{resource_id}/bookmark", auth=api.alice
+                )
+            ).status_code == 404
+
+    # DELETE bookmark is idempotent and clears saved state.
+    for _ in range(2):
+        removed = await api.client.delete(f"/api/v1/exercises/{first}/bookmark", auth=api.alice)
+        assert removed.status_code == 200
+        assert removed.json() == {"exercise_id": first, "bookmarked": False}
+
+    assert (await api.client.get(f"/api/v1/exercises/{first}", auth=api.alice)).json()[
+        "bookmarked"
+    ] is False
+    remaining = (
+        await api.client.get("/api/v1/exercises", auth=api.alice, params={"bookmarked": "true"})
+    ).json()["items"]
+    assert [row["id"] for row in remaining] == [second, api.own]

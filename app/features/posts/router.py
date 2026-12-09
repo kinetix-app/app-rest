@@ -7,12 +7,17 @@ from fastapi.responses import Response
 
 from app.core.auth.dependencies import CurrentUser
 from app.db.session import DatabaseSession
+from app.features.accounts import pictures
 from app.features.accounts.errors import InvalidPicture, PictureTooLarge, UnsupportedPicture
 from app.features.posts import service
 from app.features.posts.errors import (
     CommentNotFound,
     EmptyPost,
+    InvalidPostTarget,
     JamMismatch,
+    LeagueResultAlreadyShared,
+    LeagueResultUnavailable,
+    LeagueUnavailable,
     MediaMissing,
     MediaStorageUnavailable,
     PostActionForbidden,
@@ -20,14 +25,15 @@ from app.features.posts.errors import (
     WorkoutAlreadyShared,
     WorkoutUnavailable,
 )
-from app.features.posts.media import MAX_POST_IMAGE_BYTES, MAX_POST_IMAGES
-from app.features.posts.models import PostVisibility
+from app.features.posts.media import MAX_POST_IMAGES
+from app.features.posts.models import PostType, PostVisibility
 from app.features.posts.schemas import (
     MAX_POST_CAPTION,
     MAX_POST_DESCRIPTION,
     CommentCreate,
     CommentPage,
     CommentResponse,
+    LeagueResultOptions,
     LikeResponse,
     PostPage,
     PostResponse,
@@ -60,10 +66,10 @@ async def get_feed(
     "",
     status_code=201,
     responses={
-        409: {"description": "This workout has already been shared"},
+        409: {"description": "This workout or league result has already been shared"},
         413: {"description": "Each image must be at most 5 MiB (25 MiB per upload)"},
         415: {"description": "Use JPEG, PNG or WebP images"},
-        422: {"description": "Empty post, invalid fields or inaccessible workout"},
+        422: {"description": "Empty post, invalid fields or inaccessible workout or league result"},
         503: {"description": STORAGE_UNAVAILABLE},
     },
 )
@@ -72,22 +78,25 @@ async def post_post(
     session: DatabaseSession,
     request: Request,
     training_session_id: Annotated[int | None, Form(gt=0, le=2**63 - 1)] = None,
+    league_id: Annotated[int | None, Form(gt=0, le=2**63 - 1)] = None,
+    league_result_id: Annotated[int | None, Form(gt=0, le=2**63 - 1)] = None,
+    post_type: Annotated[Literal["LEAGUE_RESULT", "LEAGUE_PENALTY"] | None, Form()] = None,
     caption: Annotated[str, Form(max_length=MAX_POST_CAPTION)] = "",
     description: Annotated[str | None, Form(max_length=MAX_POST_DESCRIPTION)] = None,
     text: Annotated[str, Form(max_length=MAX_POST_DESCRIPTION, deprecated=True)] = "",
-    visibility: Annotated[Literal["PUBLIC", "FRIENDS", "PRIVATE"], Form()] = "PUBLIC",
+    visibility: Annotated[Literal["PUBLIC", "FRIENDS", "PRIVATE", "LEAGUE"], Form()] = "PUBLIC",
     files: Annotated[list[UploadFile] | None, File()] = None,
     jam_id: Annotated[int | None, Form(gt=0, le=2**63 - 1)] = None,
 ) -> PostResponse:
     uploads = files or []
     try:
+        max_mb = pictures.max_image_upload_mb(request)
+        max_bytes = pictures.max_image_upload_bytes(request)
         if len(uploads) > MAX_POST_IMAGES:
             raise HTTPException(422, TOO_MANY_IMAGES)
         if description is None and text and "description" not in await request.form():
             description = text
-        images = [
-            (await upload.read(MAX_POST_IMAGE_BYTES + 1), upload.content_type) for upload in uploads
-        ]
+        images = [(await upload.read(max_bytes + 1), upload.content_type) for upload in uploads]
         return await service.create_post(
             session,
             user.id,
@@ -95,9 +104,13 @@ async def post_post(
             caption=caption.strip(),
             description=(description or "").strip(),
             training_session_id=training_session_id,
+            league_id=league_id,
+            league_result_id=league_result_id,
+            post_type=PostType(post_type) if post_type is not None else None,
             visibility=PostVisibility(visibility),
             images=images,
             jam_id=jam_id,
+            max_image_bytes=max_bytes,
         )
     except EmptyPost:
         raise HTTPException(422, "Add a caption, description, photo or workout") from None
@@ -107,12 +120,20 @@ async def post_post(
         raise HTTPException(422, "This workout was not done in that Jam") from None
     except WorkoutAlreadyShared:
         raise HTTPException(409, "This workout has already been shared") from None
+    except LeagueUnavailable:
+        raise HTTPException(422, "Share to one of your active leagues") from None
+    except LeagueResultUnavailable:
+        raise HTTPException(422, "Share one of your eligible league round results") from None
+    except LeagueResultAlreadyShared:
+        raise HTTPException(409, "You have already shared this league result") from None
+    except InvalidPostTarget:
+        raise HTTPException(422, "Invalid post target, type or visibility") from None
     except PictureTooLarge:
-        raise HTTPException(413, "Each image must be at most 5 MiB") from None
+        raise HTTPException(413, f"Each image must be at most {max_mb} MiB") from None
     except UnsupportedPicture:
-        raise HTTPException(415, "Use JPEG, PNG or WebP images") from None
+        raise HTTPException(415, pictures.UNSUPPORTED_PICTURE_DETAIL) from None
     except InvalidPicture:
-        raise HTTPException(422, "Use valid images with at most 16 million pixels") from None
+        raise HTTPException(422, "Use valid images with at most 64 million pixels") from None
     except MediaStorageUnavailable:
         raise HTTPException(503, STORAGE_UNAVAILABLE) from None
     finally:
@@ -125,6 +146,13 @@ async def get_workout_options(
     user: CurrentUser, session: DatabaseSession, selected_session_id: Cursor = None
 ) -> WorkoutOptions:
     return await service.list_workout_options(session, user.id, selected_session_id)
+
+
+@router.get("/league-result-options")
+async def get_league_result_options(
+    user: CurrentUser, session: DatabaseSession, selected_result_id: Cursor = None
+) -> LeagueResultOptions:
+    return await service.list_league_result_options(session, user.id, selected_result_id)
 
 
 @router.get("/{post_id}", responses=NOT_FOUND)
@@ -279,5 +307,7 @@ async def get_media(
         raise HTTPException(503, STORAGE_UNAVAILABLE) from None
     # Blob names are never reused, so a viewer may cache an image briefly.
     return Response(
-        data, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"}
+        data,
+        media_type=pictures.picture_media_type(data),
+        headers={"Cache-Control": "private, max-age=3600"},
     )

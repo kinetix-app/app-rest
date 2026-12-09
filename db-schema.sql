@@ -309,6 +309,14 @@ CREATE INDEX ix_body_measurement_user_id_date_id ON body_measurement (user_id, d
 CREATE UNIQUE INDEX ix_exercise_catalogue_source_external_id ON exercise (source, external_id)
 WHERE user_id IS NULL AND external_id IS NOT NULL AND source <> 'manual';
 
+-- Per-user saved exercises for quick filtering in exercise selection.
+CREATE TABLE exercise_bookmark (
+    user_id BIGINT NOT NULL REFERENCES users(id),
+    exercise_id BIGINT NOT NULL REFERENCES exercise(id),
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
+    PRIMARY KEY (user_id, exercise_id)
+);
+
 -- Resumable snapshots are private and separate from immutable completed history.
 CREATE TABLE session_draft (
     id BIGSERIAL PRIMARY KEY,
@@ -322,7 +330,65 @@ CREATE TABLE session_draft (
 CREATE UNIQUE INDEX ix_session_draft_active_user ON session_draft (user_id)
     WHERE completed_session_id IS NULL;
 
--- Sprint 2 posts and leagues. The posts API shares completed workouts; leagues remain feature work.
+CREATE TABLE friendship (
+    -- One row per pair, lower account ID first, so a pair cannot be duplicated
+    user_low_id BIGINT NOT NULL REFERENCES users(id),
+    user_high_id BIGINT NOT NULL REFERENCES users(id),
+    -- Account that sent the request; one of the pair
+    requester_id BIGINT NOT NULL REFERENCES users(id),
+    -- Values: PENDING, ACCEPTED
+    status VARCHAR(8) NOT NULL,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
+    accepted_at TIMESTAMP WITH TIME ZONE,
+    PRIMARY KEY (user_low_id, user_high_id)
+);
+CREATE INDEX ix_friendship_user_high_id ON friendship (user_high_id);
+
+CREATE TABLE league (
+    id BIGSERIAL PRIMARY KEY,
+    name TEXT NOT NULL,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
+    created_by BIGINT NOT NULL REFERENCES users(id),
+    timezone VARCHAR(100),
+    picture_blob_name TEXT,
+    description TEXT,
+    -- Values: weekly, biweekly, monthly. Applies to the next round.
+    round_frequency VARCHAR(16) DEFAULT 'weekly' NOT NULL,
+    -- Values: gym_volume, workout_count, training_minutes.
+    scoring_formula VARCHAR(32) DEFAULT 'gym_volume' NOT NULL,
+    -- Values: 0, 10, 20, 30; 0 means no minimum.
+    minimum_workout_minutes SMALLINT DEFAULT 0 NOT NULL,
+    -- Values: 1, 2, 3, NULL; NULL means unlimited.
+    daily_workout_limit SMALLINT DEFAULT 1
+);
+
+-- Timezone-aware round boundaries preserve active round and result identities.
+CREATE TABLE league_round (
+    id BIGSERIAL PRIMARY KEY,
+    league_id BIGINT NOT NULL REFERENCES league(id),
+    start_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    end_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    -- Values: weekly, biweekly, monthly. Frozen for this round.
+    round_frequency VARCHAR(16) DEFAULT 'weekly' NOT NULL,
+    -- The scoring formula and limits active for the round.
+    scoring_formula VARCHAR(32) DEFAULT 'gym_volume' NOT NULL,
+    minimum_workout_minutes SMALLINT DEFAULT 0 NOT NULL,
+    daily_workout_limit SMALLINT DEFAULT 1,
+    UNIQUE (league_id, start_at),
+    UNIQUE (league_id, id)
+);
+
+CREATE TABLE league_result (
+    id BIGSERIAL PRIMARY KEY,
+    league_id BIGINT NOT NULL,
+    round_id BIGINT NOT NULL UNIQUE,
+    snapshot JSONB NOT NULL,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
+    UNIQUE (league_id, id),
+    FOREIGN KEY (league_id, round_id) REFERENCES league_round (league_id, id)
+);
+
+
 -- Friends doing the same workout together, joined through a shared link.
 CREATE TABLE jam (
     id BIGSERIAL PRIMARY KEY,
@@ -357,6 +423,7 @@ CREATE TABLE jam_link (
 );
 CREATE INDEX ix_jam_link_jam_id ON jam_link (jam_id);
 
+-- Posts, media, likes and comments. Posts may share completed workouts or saved league results.
 CREATE TABLE post (
     id BIGSERIAL PRIMARY KEY,
     text TEXT NOT NULL,
@@ -364,14 +431,21 @@ CREATE TABLE post (
     created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
     -- Values: PUBLIC, PRIVATE, LEAGUE, FRIENDS
     visibility VARCHAR(7) NOT NULL,
-    -- Values: SESSION, LEAGUE_PENALTY, GENERAL
+    -- Values: SESSION, LEAGUE_PENALTY, LEAGUE_RESULT, GENERAL
     type VARCHAR(14) NOT NULL,
     -- Shared completed workout; set for SESSION posts, at most one post per workout
     training_session_id BIGINT UNIQUE REFERENCES training_session(id),
     caption VARCHAR(160) DEFAULT '' NOT NULL,
+    -- Target league for LEAGUE visibility or shared league results
+    league_id BIGINT REFERENCES league(id),
+    -- Shared saved round result; at most one post per user and result
+    league_result_id BIGINT,
     -- Jam the shared workout was done in, shown on the post when the author chose to
-    jam_id BIGINT REFERENCES jam(id)
+    jam_id BIGINT REFERENCES jam(id),
+    FOREIGN KEY (league_id, league_result_id) REFERENCES league_result (league_id, id),
+    UNIQUE (user_id, league_result_id)
 );
+CREATE INDEX ix_post_league_id ON post (league_id);
 
 CREATE TABLE file (
     id BIGSERIAL PRIMARY KEY,
@@ -403,48 +477,11 @@ CREATE TABLE post_comment (
 );
 CREATE INDEX ix_post_comment_post_id ON post_comment (post_id);
 
-CREATE TABLE friendship (
-    -- One row per pair, lower account ID first, so a pair cannot be duplicated
-    user_low_id BIGINT NOT NULL REFERENCES users(id),
-    user_high_id BIGINT NOT NULL REFERENCES users(id),
-    -- Account that sent the request; one of the pair
-    requester_id BIGINT NOT NULL REFERENCES users(id),
-    -- Values: PENDING, ACCEPTED
-    status VARCHAR(8) NOT NULL,
-    created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
-    accepted_at TIMESTAMP WITH TIME ZONE,
-    PRIMARY KEY (user_low_id, user_high_id)
-);
-CREATE INDEX ix_friendship_user_high_id ON friendship (user_high_id);
-
-CREATE TABLE league (
-    id BIGSERIAL PRIMARY KEY,
-    name TEXT NOT NULL,
-    created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
-    created_by BIGINT NOT NULL REFERENCES users(id),
-    timezone VARCHAR(100),
-    picture_blob_name TEXT,
-    description TEXT
-);
-
--- Timezone-aware week boundaries preserve active round and result identities.
-CREATE TABLE league_round (
-    id BIGSERIAL PRIMARY KEY,
+CREATE TABLE league_penalty_pool (
     league_id BIGINT NOT NULL REFERENCES league(id),
-    start_at TIMESTAMP WITH TIME ZONE NOT NULL,
-    end_at TIMESTAMP WITH TIME ZONE NOT NULL,
-    UNIQUE (league_id, start_at),
-    UNIQUE (league_id, id)
-);
-
-CREATE TABLE league_result (
-    id BIGSERIAL PRIMARY KEY,
-    league_id BIGINT NOT NULL,
-    round_id BIGINT NOT NULL UNIQUE,
-    snapshot JSONB NOT NULL,
-    created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
-    UNIQUE (league_id, id),
-    FOREIGN KEY (league_id, round_id) REFERENCES league_round (league_id, id)
+    effective_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    penalties TEXT[] NOT NULL,
+    PRIMARY KEY (league_id, effective_at)
 );
 
 CREATE TABLE league_member (
@@ -460,13 +497,27 @@ CREATE TABLE league_member (
 );
 
 -- Only hashes of temporary invitation tokens are stored.
+-- Absence intervals preserve earlier memberships and awarded scores.
+CREATE TABLE league_membership_absence (
+    league_id BIGINT NOT NULL,
+    user_id BIGINT NOT NULL,
+    left_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    rejoined_at TIMESTAMP WITH TIME ZONE,
+    PRIMARY KEY (league_id, user_id, left_at),
+    FOREIGN KEY (user_id, league_id) REFERENCES league_member (user_id, league_id),
+    CHECK (rejoined_at >= left_at)
+);
+
+CREATE UNIQUE INDEX uq_league_membership_absence_open
+    ON league_membership_absence (league_id, user_id) WHERE rejoined_at IS NULL;
+
 CREATE TABLE league_invitation (
     token_hash VARCHAR(64) PRIMARY KEY,
     league_id BIGINT NOT NULL REFERENCES league(id),
     expires_at TIMESTAMP WITH TIME ZONE NOT NULL
 );
 
--- One winner per member and league-local start date with source provenance.
+-- One credit per league and source session; the round controls the local-day cap.
 CREATE TABLE league_score (
     league_id BIGINT NOT NULL,
     user_id BIGINT NOT NULL,
@@ -474,13 +525,14 @@ CREATE TABLE league_score (
     score NUMERIC(40,0) NOT NULL,
     local_day DATE NOT NULL,
     session_id BIGINT NOT NULL,
-    volume_kg_reps NUMERIC(40,6) NOT NULL,
+    volume_kg_reps NUMERIC(40,6),
     duration_us BIGINT NOT NULL,
-    body_weight_kg NUMERIC(10,6) NOT NULL,
+    body_weight_kg NUMERIC(10,6),
     ended_at TIMESTAMP WITH TIME ZONE NOT NULL,
     formula_version VARCHAR(100) NOT NULL,
-    PRIMARY KEY (league_id, user_id, local_day),
+    PRIMARY KEY (league_id, session_id),
     FOREIGN KEY (user_id, league_id) REFERENCES league_member (user_id, league_id),
     FOREIGN KEY (league_id, round_id) REFERENCES league_round (league_id, id),
     FOREIGN KEY (session_id, user_id) REFERENCES training_session (id, user_id)
 );
+CREATE INDEX ix_league_score_member_day ON league_score (league_id, user_id, local_day, session_id);

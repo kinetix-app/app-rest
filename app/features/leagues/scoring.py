@@ -1,4 +1,4 @@
-"""Snapshot completed session inputs and credit one winner per local day.
+"""Snapshot completed workout inputs and credit each league's daily qualifiers.
 
 Caller holds the account lock and owns the transaction. League locks are acquired
 in ascending ID order; round closure uses the same lock.
@@ -14,41 +14,26 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.features.accounts.models import Profile
 from app.features.leagues.calculation import (
     FORMULA_VERSION,
-    calculate_score,
     elapsed_microseconds,
     local_day,
-    weekly_bounds,
 )
-from app.features.leagues.models import league, league_member, league_round, league_score
+from app.features.leagues.calendar import ensure_round
+from app.features.leagues.membership import absent_during_workout, active_membership
+from app.features.leagues.models import league, league_member, league_score
+from app.features.leagues.scoring_rules import (
+    FORMULA_VERSIONS,
+    LEGACY_SCORING_RULES,
+    ScoringFormula,
+    ScoringRules,
+    score_workout,
+)
 from app.features.training.models import exercise, exercise_set, session_exercise, training_session
-
-
-async def ensure_round(session: AsyncSession, league_row, instant: datetime):
-    """Find/create the source week; caller must hold the league row lock."""
-    start, end = weekly_bounds(instant, league_row.timezone)
-    await session.execute(
-        insert(league_round)
-        .values(league_id=league_row.id, start_at=start, end_at=end)
-        .on_conflict_do_nothing(index_elements=["league_id", "start_at"])
-    )
-    return (
-        (
-            await session.execute(
-                sa.select(league_round).where(
-                    league_round.c.league_id == league_row.id,
-                    league_round.c.start_at == start,
-                )
-            )
-        )
-        .mappings()
-        .one()
-    )
 
 
 async def credit_completed_session(
     session: AsyncSession, user_id: int, session_id: int, now: datetime | None = None
 ) -> None:
-    """Create one immutable snapshot and, while eligible, update daily winners."""
+    """Create one immutable source snapshot and apply each active round's rules."""
     source = (
         (
             await session.execute(
@@ -79,11 +64,13 @@ async def credit_completed_session(
     volume = Decimal(volume)
     weight = await session.scalar(sa.select(Profile.weight_kg).where(Profile.user_id == user_id))
     duration = elapsed_microseconds(source.started_at, source.ended_at)
-    score = (
-        calculate_score(volume, duration, weight)
-        if source.activity_type == "gym" and weight is not None
-        else None
-    )
+    inputs = {
+        "activity_type": source.activity_type,
+        "duration_us": duration,
+        "volume_kg_reps": volume,
+        "body_weight_kg": weight,
+    }
+    legacy_score = score_workout(LEGACY_SCORING_RULES, **inputs)
     updated = await session.scalar(
         training_session.update()
         .where(
@@ -92,7 +79,7 @@ async def credit_completed_session(
             training_session.c.league_formula_version.is_(None),
         )
         .values(
-            league_score=score,
+            league_score=legacy_score,
             league_volume_kg_reps=volume,
             league_duration_us=duration,
             league_body_weight_kg=weight,
@@ -100,17 +87,18 @@ async def credit_completed_session(
         )
         .returning(training_session.c.id)
     )
-    if updated is None or score is None:
+    if updated is None or source.activity_type != "gym" or duration <= 0:
         return
     leagues = (
         (
             await session.execute(
-                sa.select(league.c.id, league.c.timezone)
+                sa.select(league)
                 .join(league_member, league_member.c.league_id == league.c.id)
                 .where(
                     league_member.c.user_id == user_id,
                     league_member.c.joined_at.is_not(None),
                     league_member.c.joined_at <= source.started_at,
+                    active_membership(),
                     league.c.timezone.is_not(None),
                 )
                 .order_by(league.c.id)
@@ -121,46 +109,69 @@ async def credit_completed_session(
         .all()
     )
     for league_row in leagues:
-        start, end = weekly_bounds(source.started_at, league_row.timezone)
         submitted_at = now if now is not None else datetime.now(UTC)
-        if not (start <= submitted_at < end and source.ended_at < end):
+        if not league_row.created_at <= source.started_at <= submitted_at:
             continue
-        round_row = await ensure_round(session, league_row, source.started_at)
+        # Recheck after acquiring the league lock because departure uses the same lock.
+        eligible = await session.scalar(
+            sa.select(
+                sa.exists().where(
+                    league_member.c.league_id == league_row.id,
+                    league_member.c.user_id == user_id,
+                    active_membership(),
+                    ~absent_during_workout(
+                        league_row.id, user_id, source.started_at, source.ended_at
+                    ),
+                )
+            )
+        )
+        if not eligible:
+            continue
+        round_row = await ensure_round(session, league_row, submitted_at)
+        if not (round_row.start_at <= source.started_at and source.ended_at < round_row.end_at):
+            continue
+        rules = ScoringRules.from_columns(round_row)
+        score = score_workout(rules, **inputs)
+        if score is None:
+            continue
+        day = local_day(source.started_at, league_row.timezone)
+        uses_weight = rules.formula is ScoringFormula.GYM_VOLUME
         values = {
             "league_id": league_row.id,
             "user_id": user_id,
-            "local_day": local_day(source.started_at, league_row.timezone),
+            "local_day": day,
             "round_id": round_row.id,
             "session_id": session_id,
             "score": score,
-            "volume_kg_reps": volume,
+            "volume_kg_reps": volume if uses_weight else None,
             "duration_us": duration,
-            "body_weight_kg": weight,
+            "body_weight_kg": weight if uses_weight else None,
             "ended_at": source.ended_at,
-            "formula_version": FORMULA_VERSION,
+            "formula_version": FORMULA_VERSIONS[rules.formula],
         }
-        statement = insert(league_score).values(**values)
-        excluded = statement.excluded
         await session.execute(
-            statement.on_conflict_do_update(
-                index_elements=["league_id", "user_id", "local_day"],
-                set_={
-                    key: getattr(excluded, key)
-                    for key in values
-                    if key not in ("league_id", "user_id", "local_day")
-                },
-                where=sa.or_(
-                    excluded.score > league_score.c.score,
-                    sa.and_(
-                        excluded.score == league_score.c.score,
-                        sa.or_(
-                            excluded.ended_at < league_score.c.ended_at,
-                            sa.and_(
-                                excluded.ended_at == league_score.c.ended_at,
-                                excluded.session_id < league_score.c.session_id,
-                            ),
-                        ),
-                    ),
-                ),
-            )
+            insert(league_score)
+            .values(**values)
+            .on_conflict_do_nothing(index_elements=["league_id", "session_id"])
         )
+        if rules.daily_workout_limit is not None:
+            # The league row lock serializes inserts and pruning within a round.
+            outside_limit = (
+                sa.select(league_score.c.session_id)
+                .where(
+                    league_score.c.league_id == league_row.id,
+                    league_score.c.user_id == user_id,
+                    league_score.c.local_day == day,
+                    league_score.c.round_id == round_row.id,
+                )
+                .order_by(
+                    league_score.c.score.desc(), league_score.c.ended_at, league_score.c.session_id
+                )
+                .offset(rules.daily_workout_limit)
+            )
+            await session.execute(
+                league_score.delete().where(
+                    league_score.c.league_id == league_row.id,
+                    league_score.c.session_id.in_(outside_limit),
+                )
+            )
