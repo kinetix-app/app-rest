@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from collections.abc import Sequence
 from datetime import UTC
 from decimal import Decimal
 
@@ -10,7 +11,11 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.features.accounts.models import User
-from app.features.leagues.scoring import credit_completed_session
+from app.features.leagues.scoring import (
+    credit_completed_session,
+    recalculate_session_scores,
+    session_in_closed_round,
+)
 from app.features.training.errors import IdempotencyConflict, InvalidSelection, TrainingNotFound
 from app.features.training.models import (
     DEFAULT_SESSION_TITLE,
@@ -22,11 +27,13 @@ from app.features.training.models import (
     training_session,
 )
 from app.features.training.schemas import (
+    CompletedExercise,
     DraftSnapshot,
     SessionCreate,
     SessionExerciseResponse,
     SessionPage,
     SessionResponse,
+    SessionUpdate,
     SetResponse,
     WeightResponse,
 )
@@ -128,6 +135,9 @@ async def get_session(
         reps = recorded.reps or 0
         total_reps += reps
         total_volume_kg += (recorded.weight_kg or 0) * reps
+    closed_round = await session_in_closed_round(
+        session, user_id, row["started_at"], row["ended_at"], session_id
+    )
     return SessionResponse(
         **{
             key: row[key]
@@ -143,6 +153,7 @@ async def get_session(
         },
         total_reps=total_reps,
         total_volume_kg=display_weight(total_volume_kg, "kg"),
+        has_closed_league_round=closed_round,
         exercises=[
             SessionExerciseResponse(
                 id=entry["id"],
@@ -285,9 +296,9 @@ async def _insert_session(
 
 
 async def _insert_session_exercises(
-    session: AsyncSession, session_id: int, data: SessionCreate
+    session: AsyncSession, session_id: int, exercises: Sequence[CompletedExercise]
 ) -> None:
-    for position, item in enumerate(data.exercises, 1):
+    for position, item in enumerate(exercises, 1):
         entry_id = await session.scalar(
             session_exercise.insert()
             .values(
@@ -362,12 +373,103 @@ async def create_session(
         if identifier is None:
             identifier = await _concurrent_session_id(session, user_id, data, accepted_fingerprints)
         else:
-            await _insert_session_exercises(session, identifier, data)
+            await _insert_session_exercises(session, identifier, data.exercises)
             await credit_completed_session(session, user_id, identifier)
         result = await get_session(session, user_id, identifier, unit)
         if commit:
             await session.commit()
         return result, created
+    except Exception:
+        await session.rollback()
+        raise
+
+
+async def _validate_update_exercises(
+    session: AsyncSession,
+    user_id: int,
+    existing_exercise_ids: set[int],
+    exercises: Sequence[CompletedExercise],
+) -> None:
+    requested = {item.exercise_id for item in exercises}
+    visibility = (
+        sa.or_(exercise.c.id.in_(existing_exercise_ids), selectable_exercise(user_id))
+        if existing_exercise_ids
+        else selectable_exercise(user_id)
+    )
+    available = dict(
+        (
+            await session.execute(
+                sa.select(exercise.c.id, exercise.c.activity_type).where(
+                    exercise.c.id.in_(requested), visibility
+                )
+            )
+        ).all()
+    )
+    if requested != set(available):
+        raise InvalidSelection
+    for item in exercises:
+        for value in item.sets:
+            try:
+                value.validate_activity(available[item.exercise_id], incomplete=False)
+            except ValueError:
+                raise InvalidSelection from None
+
+
+async def update_session(
+    session: AsyncSession,
+    user_id: int,
+    session_id: int,
+    data: SessionUpdate,
+    unit: WeightUnit = "kg",
+) -> SessionResponse:
+    """Edit a completed workout in place without changing elapsed time or closed league rounds."""
+    try:
+        await session.execute(sa.select(User.id).where(User.id == user_id).with_for_update())
+        existing_id = await session.scalar(
+            sa.select(training_session.c.id)
+            .where(
+                training_session.c.id == session_id,
+                training_session.c.user_id == user_id,
+                training_session.c.ended_at.is_not(None),
+            )
+            .with_for_update()
+        )
+        if existing_id is None:
+            raise TrainingNotFound
+        if data.exercises is not None:
+            existing_rows = (
+                await session.execute(
+                    sa.select(session_exercise.c.id, session_exercise.c.exercise_id).where(
+                        session_exercise.c.session_id == session_id
+                    )
+                )
+            ).all()
+            existing_slot_ids = [row.id for row in existing_rows]
+            existing_exercise_ids = {row.exercise_id for row in existing_rows}
+            await _validate_update_exercises(
+                session, user_id, existing_exercise_ids, data.exercises
+            )
+            if existing_slot_ids:
+                await session.execute(
+                    sa.delete(exercise_set).where(
+                        exercise_set.c.session_exercise_id.in_(existing_slot_ids)
+                    )
+                )
+            await session.execute(
+                sa.delete(session_exercise).where(session_exercise.c.session_id == session_id)
+            )
+            await _insert_session_exercises(session, session_id, data.exercises)
+        if data.title is not None:
+            await session.execute(
+                training_session.update()
+                .where(training_session.c.id == session_id)
+                .values(title=data.title)
+            )
+        if data.exercises is not None:
+            await recalculate_session_scores(session, user_id, session_id)
+        result = await get_session(session, user_id, session_id, unit)
+        await session.commit()
+        return result
     except Exception:
         await session.rollback()
         raise
