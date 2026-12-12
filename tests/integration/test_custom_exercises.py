@@ -19,7 +19,7 @@ from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.core.config import Settings
-from app.features.training.models import exercise
+from app.features.training.models import exercise, saved_custom_exercise
 from app.main import create_app
 
 pytestmark = [pytest.mark.integration, pytest.mark.anyio]
@@ -353,7 +353,7 @@ async def test_custom_exercise_usage_in_routines_sessions_and_conflicts(custom_e
     session_data = session_resp.json()
     assert session_data["exercises"][0]["exercise"]["is_custom"] is True
 
-    # Share workout as PUBLIC post: Bob should NOT see Alice's private exercise picture URL.
+    # Share workout as PUBLIC post: Bob sees Alice's exercise picture URL in workout detail.
     post_resp = await api.client.post(
         "/api/v1/posts",
         auth=api.alice,
@@ -374,7 +374,7 @@ async def test_custom_exercise_usage_in_routines_sessions_and_conflicts(custom_e
     bob_post_workout = (
         await api.client.get(f"/api/v1/posts/{post_id}/workout", auth=api.bob)
     ).json()
-    assert bob_post_workout["detailed_exercises"][0]["image_url"] is None
+    assert bob_post_workout["detailed_exercises"][0]["image_url"] == created["image_url"]
 
     # After deleting the routine, deleting the custom exercise succeeds
     # while completed session history remains intact.
@@ -479,3 +479,148 @@ async def test_custom_exercise_error_paths_and_active_draft_guard(custom_exercis
     assert (
         await api.client.delete(f"/api/v1/exercises/{ex_id}", auth=api.alice)
     ).status_code == 204
+
+
+async def test_shared_post_custom_exercise_detail_picture_and_save(custom_exercise_api):
+    api = custom_exercise_api
+    alice_id = (await api.client.get("/api/v1/me", auth=api.alice)).json()["id"]
+    await api.client.patch(
+        "/api/v1/me/profile", auth=api.alice, json={"display_name": "Alice Coach"}
+    )
+    public_ex = (
+        await api.client.post(
+            "/api/v1/exercises",
+            auth=api.alice,
+            files={
+                "content": (
+                    None,
+                    json.dumps({"name": "Alice Shared Move", "activity_type": "gym"}),
+                ),
+                "file": ("move.png", png_bytes(), "image/png"),
+            },
+        )
+    ).json()
+    private_ex = (
+        await api.client.post(
+            "/api/v1/exercises",
+            auth=api.alice,
+            files={
+                "content": (
+                    None,
+                    json.dumps({"name": "Alice Private Move", "activity_type": "gym"}),
+                ),
+                "file": ("priv.png", png_bytes(), "image/png"),
+            },
+        )
+    ).json()
+    bob_ex = (
+        await api.client.post(
+            "/api/v1/exercises",
+            auth=api.bob,
+            json={"name": "Bob Own Move", "activity_type": "gym"},
+        )
+    ).json()
+
+    async def _log_and_share(ex_id: int, visibility: str) -> int:
+        now = datetime.now(UTC)
+        sess = (
+            await api.client.post(
+                "/api/v1/sessions",
+                auth=api.alice,
+                json={
+                    "client_session_id": str(uuid4()),
+                    "started_at": (now - timedelta(minutes=20)).isoformat(),
+                    "ended_at": now.isoformat(),
+                    "exercises": [
+                        {"exercise_id": ex_id, "sets": [{"reps": 10, "weight_kg": "20"}]}
+                    ],
+                },
+            )
+        ).json()
+        post_resp = await api.client.post(
+            "/api/v1/posts",
+            auth=api.alice,
+            data={
+                "training_session_id": str(sess["id"]),
+                "text": f"{visibility} workout",
+                "visibility": visibility,
+            },
+        )
+        assert post_resp.status_code == 201, post_resp.text
+        return post_resp.json()["id"]
+
+    public_post_id = await _log_and_share(public_ex["id"], "PUBLIC")
+    await _log_and_share(private_ex["id"], "PRIVATE")
+
+    # Creator sees is_creator=True and creator=None.
+    alice_detail = (
+        await api.client.get(f"/api/v1/exercises/{public_ex['id']}", auth=api.alice)
+    ).json()
+    assert alice_detail["is_creator"] is True
+    assert alice_detail["creator"] is None
+
+    # Viewer sees visible post exercise detail with creator info and can fetch picture.
+    bob_detail_resp = await api.client.get(f"/api/v1/exercises/{public_ex['id']}", auth=api.bob)
+    assert bob_detail_resp.status_code == 200, bob_detail_resp.text
+    bob_detail = bob_detail_resp.json()
+    assert bob_detail["is_creator"] is False
+    assert bob_detail["creator"] == {"id": alice_id, "display_name": "Alice Coach"}
+    bob_pic = await api.client.get(f"/api/v1/exercises/{public_ex['id']}/picture", auth=api.bob)
+    assert bob_pic.status_code == 200
+    assert bob_pic.headers["content-type"] == "image/webp"
+    assert bob_pic.content.startswith(b"RIFF")
+
+    # Private post exercise detail and picture remain hidden (404).
+    assert (
+        await api.client.get(f"/api/v1/exercises/{private_ex['id']}", auth=api.bob)
+    ).status_code == 404
+    assert (
+        await api.client.get(f"/api/v1/exercises/{private_ex['id']}/picture", auth=api.bob)
+    ).status_code == 404
+
+    # Before saving, Bob's exercise list does not include Alice's exercise.
+    before_all = [
+        item["id"]
+        for item in (await api.client.get("/api/v1/exercises", auth=api.bob)).json()["items"]
+    ]
+    assert before_all == [api.catalogue_id, bob_ex["id"]]
+
+    # Save custom exercises from the shared workout.
+    saved_tpl = await api.client.post(
+        f"/api/v1/posts/{public_post_id}/workout-template/save-exercises", auth=api.bob
+    )
+    assert saved_tpl.status_code == 200, saved_tpl.text
+    assert saved_tpl.json()["unsaved_custom_exercises"] == []
+    assert [x["exercise"]["id"] for x in saved_tpl.json()["exercises"]] == [public_ex["id"]]
+
+    # list_exercises returns system + own + saved; origin=custom returns own + saved.
+    after_all = [
+        item["id"]
+        for item in (await api.client.get("/api/v1/exercises", auth=api.bob)).json()["items"]
+    ]
+    assert after_all == [api.catalogue_id, public_ex["id"], bob_ex["id"]]
+    after_custom = [
+        item["id"]
+        for item in (
+            await api.client.get("/api/v1/exercises", params={"origin": "custom"}, auth=api.bob)
+        ).json()["items"]
+    ]
+    assert after_custom == [public_ex["id"], bob_ex["id"]]
+
+    # Soft-deleting Alice's custom exercise cleans up saved_custom_exercise rows.
+    assert (
+        await api.client.delete(f"/api/v1/exercises/{public_ex['id']}", auth=api.alice)
+    ).status_code == 204
+    async with api.sessions() as session:
+        remaining = await session.scalar(
+            sa.select(sa.func.count())
+            .select_from(saved_custom_exercise)
+            .where(saved_custom_exercise.c.exercise_id == public_ex["id"])
+        )
+        assert remaining == 0
+    assert (
+        await api.client.get(f"/api/v1/exercises/{public_ex['id']}", auth=api.bob)
+    ).status_code == 404
+    assert (
+        await api.client.get(f"/api/v1/exercises/{public_ex['id']}/picture", auth=api.bob)
+    ).status_code == 404

@@ -37,7 +37,10 @@ from app.features.training.schemas import (
     SetResponse,
     WeightResponse,
 )
-from app.features.training.service import present_exercise, selectable_exercise
+from app.features.training.service import (
+    present_exercises_for_viewer,
+    selectable_exercise,
+)
 from app.features.training.units import WeightUnit, display_weight
 
 
@@ -110,16 +113,18 @@ async def get_session(
         .all()
     )
     # Historical visibility derives from the owned workout; catalogue visibility can change.
-    exercises = {
-        value["id"]: present_exercise(value)
-        for value in (
+    exercise_rows = (
+        (
             await session.execute(
                 sa.select(exercise).where(
                     exercise.c.id.in_([entry["exercise_id"] for entry in entries])
                 )
             )
-        ).mappings()
-    }
+        )
+        .mappings()
+        .all()
+    )
+    exercises = await present_exercises_for_viewer(session, exercise_rows, user_id)
     sets = {}
     total_reps = 0
     total_volume_kg = Decimal(0)

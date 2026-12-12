@@ -119,6 +119,11 @@ class RoutinePatch(InputModel):
         return self
 
 
+class ExerciseCreator(BaseModel):
+    id: int
+    display_name: str | None = None
+
+
 class ExerciseResponse(BaseModel):
     id: int
     activity_type: str
@@ -140,6 +145,8 @@ class ExerciseResponse(BaseModel):
     gif_urls: dict[str, str] | None
     bookmarked: bool = False
     is_custom: bool = False
+    creator: ExerciseCreator | None = None
+    is_creator: bool = False
 
 
 class SetResponse(BaseModel):

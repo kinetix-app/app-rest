@@ -26,6 +26,7 @@ from app.features.training.models import (
     exercise_bookmark,
     routine,
     routine_exercise,
+    saved_custom_exercise,
     session_draft,
     session_exercise,
 )
@@ -34,7 +35,7 @@ from app.features.training.schemas import (
     CustomExercisePatch,
     ExerciseResponse,
 )
-from app.features.training.service import get_exercise
+from app.features.training.service import accessible_exercise, get_exercise
 
 _STORAGE_ERRORS = (AzureError, TimeoutError, OSError, ValueError)
 MAX_EXERCISE_CONTENT_BYTES = 1 * 1024 * 1024
@@ -412,6 +413,11 @@ async def delete_custom_exercise(
         await session.execute(
             sa.delete(exercise_bookmark).where(exercise_bookmark.c.exercise_id == exercise_id)
         )
+        await session.execute(
+            sa.delete(saved_custom_exercise).where(
+                saved_custom_exercise.c.exercise_id == exercise_id
+            )
+        )
         await session.commit()
     except BaseException:
         await session.rollback()
@@ -423,15 +429,31 @@ async def read_exercise_picture(
     session: AsyncSession, user_id: int, exercise_id: int, storage: BlobStorage | None
 ) -> bytes:
     try:
-        row = await _owned_exercise_row(session, user_id, exercise_id)
+        row = (
+            (
+                await session.execute(
+                    sa.select(exercise.c.user_id, exercise.c.picture_blob_name).where(
+                        exercise.c.id == exercise_id,
+                        accessible_exercise(user_id),
+                    )
+                )
+            )
+            .mappings()
+            .first()
+        )
         if row is None:
             raise TrainingNotFound
         await session.commit()
     except BaseException:
         await session.rollback()
         raise
+    owner_id = row["user_id"]
     blob_name = row["picture_blob_name"]
-    if blob_name is None or not blob_name.startswith(_prefix(user_id, exercise_id)):
+    if (
+        owner_id is None
+        or blob_name is None
+        or not blob_name.startswith(_prefix(owner_id, exercise_id))
+    ):
         raise PictureMissing
     if storage is None:
         raise PictureStorageUnavailable

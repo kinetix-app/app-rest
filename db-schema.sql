@@ -319,6 +319,14 @@ CREATE TABLE exercise_bookmark (
     PRIMARY KEY (user_id, exercise_id)
 );
 
+-- Per-user saved custom exercises from other users' shared workouts.
+CREATE TABLE saved_custom_exercise (
+    user_id BIGINT NOT NULL REFERENCES users(id),
+    exercise_id BIGINT NOT NULL REFERENCES exercise(id),
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
+    PRIMARY KEY (user_id, exercise_id)
+);
+
 -- Resumable snapshots are private and separate from immutable completed history.
 CREATE TABLE session_draft (
     id BIGSERIAL PRIMARY KEY,

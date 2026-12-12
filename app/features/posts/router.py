@@ -188,6 +188,20 @@ async def get_workout_template(
         raise HTTPException(404, POST_NOT_FOUND) from None
 
 
+@router.post(
+    "/{post_id}/workout-template/save-exercises",
+    responses=NOT_FOUND,
+)
+async def save_workout_template_exercises(
+    post_id: ResourceId, user: CurrentUser, session: DatabaseSession
+) -> WorkoutTemplate:
+    """Save custom exercises from a shared workout so the viewer can reuse them."""
+    try:
+        return await service.save_workout_template_exercises(session, user.id, post_id)
+    except PostNotFound:
+        raise HTTPException(404, POST_NOT_FOUND) from None
+
+
 @router.delete(
     "/{post_id}",
     status_code=204,
