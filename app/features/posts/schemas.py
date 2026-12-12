@@ -66,6 +66,11 @@ class WorkoutDetail(WorkoutSummary):
     detailed_exercises: list[WorkoutExercise]
 
 
+class UnsavedCustomExercise(BaseModel):
+    id: int
+    name: str
+
+
 class WorkoutTemplateExercise(BaseModel):
     exercise: ExerciseResponse
     sets: list[WorkoutSet]
@@ -75,6 +80,7 @@ class WorkoutTemplate(BaseModel):
     title: str
     exercises: list[WorkoutTemplateExercise]
     skipped_exercises: list[str]
+    unsaved_custom_exercises: list[UnsavedCustomExercise] = Field(default_factory=list)
 
 
 class LeagueResultStanding(BaseModel):

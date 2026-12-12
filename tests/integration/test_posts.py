@@ -275,7 +275,7 @@ async def test_post_workout_details_follow_post_visibility(posts_api):
     first = detail["detailed_exercises"][0]
     assert first["exercise_id"] == api.catalogue[0]
     assert first["image_url"] == catalogue_image
-    assert detail["detailed_exercises"][1]["image_url"] is None
+    assert detail["detailed_exercises"][1]["image_url"] == private_image
     assert [(s["set_number"], s["reps"], s["weight_kg"]) for s in first["sets"]] == [
         (1, 8, "100.00"),
         (2, 5, "62.50"),
@@ -348,31 +348,60 @@ async def test_workout_template_obeys_post_and_exercise_access(posts_api):
         private_id,
         api.catalogue[0],
     ]
+    assert owner["exercises"][1]["exercise"]["is_creator"] is True
+    assert owner["exercises"][1]["exercise"]["creator"] is None
     assert owner["skipped_exercises"] == []
+    assert owner["unsaved_custom_exercises"] == []
+
     friend = (await api.client.get(path, auth=api.bob)).json()
     assert friend["title"] == created.json()["workout"]["title"]
     assert [x["exercise"]["id"] for x in friend["exercises"]] == [
         api.catalogue[1],
+        private_id,
         api.catalogue[0],
     ]
-    assert friend["skipped_exercises"] == ["Private move"]
-    cardio_set, gym_set = [x["sets"][0] for x in friend["exercises"]]
+    assert friend["exercises"][1]["exercise"]["is_creator"] is False
+    assert friend["exercises"][1]["exercise"]["creator"] == {
+        "id": api.alice_id,
+        "display_name": "Alice",
+    }
+    assert friend["skipped_exercises"] == []
+    assert friend["unsaved_custom_exercises"] == [{"id": private_id, "name": "Private move"}]
+    cardio_set, custom_set, gym_set = [x["sets"][0] for x in friend["exercises"]]
     assert (cardio_set["duration_seconds"], cardio_set["distance_km"]) == (180, "0.75")
+    assert (custom_set["reps"], custom_set["weight_kg"]) == (8, "90.50")
     assert (gym_set["reps"], gym_set["weight_kg"]) == (8, "90.50")
 
+    # Saving custom exercises persists to saved_custom_exercise and clears unsaved_custom_exercises.
+    save_path = f"{POSTS}/{created.json()['id']}/workout-template/save-exercises"
+    assert (await api.client.post(save_path)).status_code == 401
+    saved = await api.client.post(save_path, auth=api.bob)
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["unsaved_custom_exercises"] == []
+    # Idempotent repeat call succeeds.
+    saved_again = await api.client.post(save_path, auth=api.bob)
+    assert saved_again.status_code == 200
+    assert saved_again.json()["unsaved_custom_exercises"] == []
+
+    # Soft-deleting the custom exercise moves it into skipped_exercises.
     async with api.sessions.begin() as session:
         await session.execute(
             exercise.update()
-            .where(exercise.c.id.in_(api.catalogue))
-            .values(user_id=api.alice_id, source="manual")
+            .where(exercise.c.id == private_id)
+            .values(deleted_at=datetime.now(UTC))
         )
-    unavailable = (await api.client.get(path, auth=api.bob)).json()
-    assert unavailable["exercises"] == []
-    assert unavailable["skipped_exercises"] == ["Catalogue 1", "Private move", "Catalogue 0"]
+    after_delete = (await api.client.get(path, auth=api.bob)).json()
+    assert [x["exercise"]["id"] for x in after_delete["exercises"]] == [
+        api.catalogue[1],
+        api.catalogue[0],
+    ]
+    assert after_delete["skipped_exercises"] == ["Private move"]
+    assert after_delete["unsaved_custom_exercises"] == []
     assert (
         await api.client.delete(f"{POSTS}/{created.json()['id']}", auth=api.alice)
     ).status_code == 204
     assert (await api.client.get(path, auth=api.bob)).status_code == 404
+    assert (await api.client.post(save_path, auth=api.bob)).status_code == 404
 
     free = await api.client.post(POSTS, auth=api.alice, data={"caption": "Rest day"})
     assert free.status_code == 201

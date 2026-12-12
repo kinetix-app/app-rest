@@ -63,6 +63,8 @@ exercise = sa.Table(
     sa.Column("external_id", sa.Text(), nullable=True),
     sa.Column("imported_at", sa.DateTime(timezone=True), nullable=True),
     sa.Column("image_urls", postgresql.JSONB(), nullable=True),
+    sa.Column("picture_blob_name", sa.Text(), nullable=True),
+    sa.Column("deleted_at", sa.DateTime(timezone=True), nullable=True),
 )
 
 sa.Index(
@@ -75,6 +77,16 @@ sa.Index(
 
 exercise_bookmark = sa.Table(
     "exercise_bookmark",
+    Base.metadata,
+    sa.Column("user_id", sa.BigInteger(), sa.ForeignKey(USER_ID_FOREIGN_KEY), primary_key=True),
+    sa.Column("exercise_id", sa.BigInteger(), sa.ForeignKey("exercise.id"), primary_key=True),
+    sa.Column(
+        "created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()
+    ),
+)
+
+saved_custom_exercise = sa.Table(
+    "saved_custom_exercise",
     Base.metadata,
     sa.Column("user_id", sa.BigInteger(), sa.ForeignKey(USER_ID_FOREIGN_KEY), primary_key=True),
     sa.Column("exercise_id", sa.BigInteger(), sa.ForeignKey("exercise.id"), primary_key=True),

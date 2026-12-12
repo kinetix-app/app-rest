@@ -18,6 +18,7 @@ from app.features.accounts.errors import (
 )
 from app.features.training import (
     creation,
+    custom_exercises,
     deletion,
     drafts,
     evolution,
@@ -27,6 +28,7 @@ from app.features.training import (
     sessions,
 )
 from app.features.training.errors import (
+    ExerciseInUse,
     IdempotencyConflict,
     InvalidSelection,
     RoutineInUse,
@@ -35,6 +37,8 @@ from app.features.training.errors import (
 from app.features.training.evolution_schemas import DistanceUnit, ExerciseEvolution
 from app.features.training.schemas import (
     BodyPartList,
+    CustomExerciseCreate,
+    CustomExercisePatch,
     DraftFinish,
     DraftResponse,
     DraftSnapshot,
@@ -62,6 +66,7 @@ BodyPart = Annotated[str, StringConstraints(max_length=100)]
 ROUTINE_NOT_FOUND_DETAIL = "Routine not found"
 EXERCISE_NOT_FOUND_DETAIL = "Exercise not found"
 PICTURE_STORAGE_UNAVAILABLE_DETAIL = "Routine picture storage is unavailable"
+EXERCISE_PICTURE_STORAGE_UNAVAILABLE_DETAIL = "Exercise picture storage is unavailable"
 PICTURE_TOO_LARGE_DETAIL = "Routine picture exceeds 5 MiB limit"
 
 
@@ -74,12 +79,62 @@ async def get_exercises(
     body_part: Annotated[list[BodyPart] | None, Query(max_length=30)] = None,
     activity_type: Literal["gym", "cardio"] | None = None,
     bookmarked: bool | None = None,
+    origin: Literal["catalogue", "custom"] | None = None,
     limit: Limit = 50,
     offset: Offset = 0,
 ) -> ExercisePage:
     return await service.list_exercises(
-        session, user.id, limit, offset, muscle_group, name, body_part, activity_type, bookmarked
+        session,
+        user.id,
+        limit,
+        offset,
+        muscle_group,
+        name,
+        body_part,
+        activity_type,
+        bookmarked,
+        origin,
     )
+
+
+@router.post(
+    "/exercises",
+    status_code=201,
+    openapi_extra={"requestBody": custom_exercises.request_body_schema(CustomExerciseCreate)},
+    responses={
+        413: {"description": "Exercise content or image exceeds size limit"},
+        415: {"description": "Unsupported request or image type"},
+        422: {"description": "Invalid exercise content or image"},
+        503: {"description": EXERCISE_PICTURE_STORAGE_UNAVAILABLE_DETAIL},
+    },
+)
+async def post_exercise(
+    request: Request, user: CurrentUser, session: DatabaseSession
+) -> ExerciseResponse:
+    max_mb = account_pictures.max_image_upload_mb(request)
+    max_bytes = account_pictures.max_image_upload_bytes(request)
+    try:
+        data, file = await custom_exercises.parse_create(request)
+        image = await file.read(max_bytes + 1) if file is not None else None
+        return await custom_exercises.create_custom_exercise(
+            session,
+            user.id,
+            data,
+            request.app.state.blob_storage,
+            image,
+            file.content_type if file is not None else None,
+            max_bytes=max_bytes,
+        )
+    except PictureTooLarge:
+        raise HTTPException(413, f"Exercise picture exceeds {max_mb} MiB limit") from None
+    except UnsupportedPicture:
+        raise HTTPException(415, account_pictures.UNSUPPORTED_PICTURE_DETAIL) from None
+    except InvalidPicture:
+        raise HTTPException(422, account_pictures.INVALID_PICTURE_DETAIL) from None
+    except PictureStorageUnavailable:
+        raise HTTPException(503, EXERCISE_PICTURE_STORAGE_UNAVAILABLE_DETAIL) from None
+    finally:
+        await request.close()
 
 
 @router.get("/exercises/body-parts")
@@ -100,6 +155,110 @@ async def get_exercise(
         return await service.get_exercise(session, user.id, exercise_id)
     except TrainingNotFound:
         raise HTTPException(404, EXERCISE_NOT_FOUND_DETAIL) from None
+
+
+@router.patch(
+    "/exercises/{exercise_id}",
+    openapi_extra={
+        "requestBody": custom_exercises.request_body_schema(
+            CustomExercisePatch, require_content=False
+        )
+    },
+    responses={
+        404: {"description": EXERCISE_NOT_FOUND_DETAIL},
+        409: {"description": "Exercise is in use and cannot change activity type"},
+        413: {"description": "Exercise content or image exceeds size limit"},
+        415: {"description": "Unsupported request or image type"},
+        422: {"description": "Invalid exercise content or image"},
+        503: {"description": EXERCISE_PICTURE_STORAGE_UNAVAILABLE_DETAIL},
+    },
+)
+async def patch_exercise(
+    exercise_id: ResourceId, request: Request, user: CurrentUser, session: DatabaseSession
+) -> ExerciseResponse:
+    max_mb = account_pictures.max_image_upload_mb(request)
+    max_bytes = account_pictures.max_image_upload_bytes(request)
+    try:
+        data, file = await custom_exercises.parse_patch(request)
+        image = await file.read(max_bytes + 1) if file is not None else None
+        return await custom_exercises.update_custom_exercise(
+            session,
+            user.id,
+            exercise_id,
+            data,
+            request.app.state.blob_storage,
+            image,
+            file.content_type if file is not None else None,
+            max_bytes=max_bytes,
+        )
+    except TrainingNotFound:
+        raise HTTPException(404, EXERCISE_NOT_FOUND_DETAIL) from None
+    except ExerciseInUse:
+        raise HTTPException(
+            409, "Cannot change activity type for an exercise used in routines or workouts"
+        ) from None
+    except PictureTooLarge:
+        raise HTTPException(413, f"Exercise picture exceeds {max_mb} MiB limit") from None
+    except UnsupportedPicture:
+        raise HTTPException(415, account_pictures.UNSUPPORTED_PICTURE_DETAIL) from None
+    except InvalidPicture:
+        raise HTTPException(422, account_pictures.INVALID_PICTURE_DETAIL) from None
+    except PictureStorageUnavailable:
+        raise HTTPException(503, EXERCISE_PICTURE_STORAGE_UNAVAILABLE_DETAIL) from None
+    finally:
+        await request.close()
+
+
+@router.delete(
+    "/exercises/{exercise_id}",
+    status_code=204,
+    responses={
+        404: {"description": EXERCISE_NOT_FOUND_DETAIL},
+        409: {"description": "Exercise is currently used in a routine or active workout"},
+    },
+)
+async def delete_exercise(
+    exercise_id: ResourceId, user: CurrentUser, session: DatabaseSession, request: Request
+) -> Response:
+    try:
+        await custom_exercises.delete_custom_exercise(
+            session, user.id, exercise_id, request.app.state.blob_storage
+        )
+        return Response(status_code=204)
+    except TrainingNotFound:
+        raise HTTPException(404, EXERCISE_NOT_FOUND_DETAIL) from None
+    except ExerciseInUse:
+        raise HTTPException(
+            409, "Remove this exercise from your routines or active workout before deleting it"
+        ) from None
+
+
+@router.get(
+    "/exercises/{exercise_id}/picture",
+    responses={
+        404: {"description": "Exercise picture not found"},
+        503: {"description": EXERCISE_PICTURE_STORAGE_UNAVAILABLE_DETAIL},
+    },
+)
+async def get_exercise_picture(
+    exercise_id: ResourceId,
+    user: CurrentUser,
+    session: DatabaseSession,
+    request: Request,
+) -> Response:
+    try:
+        data = await custom_exercises.read_exercise_picture(
+            session, user.id, exercise_id, request.app.state.blob_storage
+        )
+        return Response(
+            data,
+            media_type=account_pictures.picture_media_type(data),
+            headers={"Cache-Control": "private, no-store"},
+        )
+    except TrainingNotFound, PictureMissing:
+        raise HTTPException(404, "Exercise picture not found") from None
+    except PictureStorageUnavailable:
+        raise HTTPException(503, EXERCISE_PICTURE_STORAGE_UNAVAILABLE_DETAIL) from None
 
 
 @router.put(

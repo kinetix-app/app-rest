@@ -61,6 +61,7 @@ from app.features.posts.schemas import (
     PostMedia,
     PostPage,
     PostResponse,
+    UnsavedCustomExercise,
     WorkoutDetail,
     WorkoutExercise,
     WorkoutOptions,
@@ -69,56 +70,31 @@ from app.features.posts.schemas import (
     WorkoutTemplate,
     WorkoutTemplateExercise,
 )
+from app.features.posts.visibility import (
+    active_league_ids as _active_league_ids,
+)
+from app.features.posts.visibility import (
+    visible_posts as _visible_posts,
+)
 from app.features.social.service import friend_ids_query
 from app.features.training.models import (
     exercise,
     exercise_set,
+    saved_custom_exercise,
     session_exercise,
     training_session,
 )
-from app.features.training.schemas import ExerciseResponse
-from app.features.training.service import selectable_exercise
+from app.features.training.service import (
+    is_bookmarked,
+    present_exercise_image_url,
+    present_exercises_for_viewer,
+    selectable_exercise,
+)
 from app.features.training.units import display_weight
 
 users = User.__table__
 profiles = Profile.__table__
 FeedScope = Literal["everyone", "friends"]
-
-
-def _active_league_ids(user_id: int) -> sa.Select:
-    return sa.select(league_member.c.league_id).where(
-        league_member.c.user_id == user_id,
-        active_membership(),
-    )
-
-
-def _visible_posts(user_id: int) -> sa.Select:
-    """Own posts of any visibility, plus active authors' PUBLIC posts, FRIENDS posts for
-    accepted friends, and LEAGUE posts for active members of the target league."""
-    return (
-        sa.select(post)
-        .select_from(post.join(users, users.c.id == post.c.user_id))
-        .where(
-            sa.or_(
-                post.c.user_id == user_id,
-                sa.and_(
-                    users.c.status == "active",
-                    sa.or_(
-                        post.c.visibility == PostVisibility.PUBLIC,
-                        sa.and_(
-                            post.c.visibility == PostVisibility.FRIENDS,
-                            post.c.user_id.in_(friend_ids_query(user_id)),
-                        ),
-                        sa.and_(
-                            post.c.visibility == PostVisibility.LEAGUE,
-                            post.c.league_id.is_not(None),
-                            post.c.league_id.in_(_active_league_ids(user_id)),
-                        ),
-                    ),
-                ),
-            )
-        )
-    )
 
 
 async def _visible_owner(
@@ -465,7 +441,10 @@ async def get_post_workout(session: AsyncSession, user_id: int, post_id: int) ->
             session_exercise.c.id,
             exercise.c.id.label("exercise_id"),
             exercise.c.name,
-            sa.case((selectable_exercise(user_id), exercise.c.image_url)).label("image_url"),
+            sa.case((exercise.c.deleted_at.is_(None), exercise.c.image_url)).label("image_url"),
+            sa.case((exercise.c.deleted_at.is_(None), exercise.c.picture_blob_name)).label(
+                "picture_blob_name"
+            ),
             exercise_set.c.set_number,
             exercise_set.c.reps,
             exercise_set.c.weight_kg,
@@ -486,7 +465,12 @@ async def get_post_workout(session: AsyncSession, user_id: int, post_id: int) ->
         item = exercises.setdefault(
             row.id,
             WorkoutExercise(
-                exercise_id=row.exercise_id, name=row.name, image_url=row.image_url, sets=[]
+                exercise_id=row.exercise_id,
+                name=row.name,
+                image_url=present_exercise_image_url(
+                    row.exercise_id, row.image_url, row.picture_blob_name
+                ),
+                sets=[],
             ),
         )
         if row.set_number is not None:
@@ -509,20 +493,85 @@ async def get_workout_template(
 ) -> WorkoutTemplate:
     workout = await get_post_workout(session, user_id, post_id)
     ids = {item.exercise_id for item in workout.detailed_exercises}
-    rows = await session.execute(
-        sa.select(exercise).where(exercise.c.id.in_(ids), selectable_exercise(user_id))
+    rows = (
+        (
+            await session.execute(
+                sa.select(
+                    exercise,
+                    is_bookmarked(user_id).label("bookmarked"),
+                    selectable_exercise(user_id).label("is_selectable"),
+                ).where(exercise.c.id.in_(ids), exercise.c.deleted_at.is_(None))
+            )
+        )
+        .mappings()
+        .all()
+        if ids
+        else []
     )
-    selectable = {row["id"]: ExerciseResponse.model_validate(row) for row in rows.mappings()}
+    presented = await present_exercises_for_viewer(session, rows, user_id)
+    is_selectable_by_id = {row["id"]: bool(row["is_selectable"]) for row in rows}
     exercises = []
     skipped = []
+    unsaved_by_id: dict[int, UnsavedCustomExercise] = {}
     for item in workout.detailed_exercises:
-        if item.exercise_id in selectable:
-            exercises.append(
-                WorkoutTemplateExercise(exercise=selectable[item.exercise_id], sets=item.sets)
-            )
+        ex_response = presented.get(item.exercise_id)
+        if ex_response is not None:
+            exercises.append(WorkoutTemplateExercise(exercise=ex_response, sets=item.sets))
+            if (
+                not is_selectable_by_id[ex_response.id]
+                and ex_response.is_custom
+                and ex_response.id not in unsaved_by_id
+            ):
+                unsaved_by_id[ex_response.id] = UnsavedCustomExercise(
+                    id=ex_response.id, name=ex_response.name
+                )
         else:
             skipped.append(item.name)
-    return WorkoutTemplate(title=workout.title, exercises=exercises, skipped_exercises=skipped)
+    return WorkoutTemplate(
+        title=workout.title,
+        exercises=exercises,
+        skipped_exercises=skipped,
+        unsaved_custom_exercises=list(unsaved_by_id.values()),
+    )
+
+
+async def save_workout_template_exercises(
+    session: AsyncSession, user_id: int, post_id: int
+) -> WorkoutTemplate:
+    try:
+        session_id = await session.scalar(
+            _visible_posts(user_id)
+            .with_only_columns(post.c.training_session_id)
+            .where(post.c.id == post_id)
+        )
+        if session_id is None:
+            raise PostNotFound
+        custom_ids = list(
+            await session.scalars(
+                sa.select(exercise.c.id)
+                .distinct()
+                .select_from(
+                    session_exercise.join(exercise, exercise.c.id == session_exercise.c.exercise_id)
+                )
+                .where(
+                    session_exercise.c.session_id == session_id,
+                    exercise.c.deleted_at.is_(None),
+                    exercise.c.user_id.is_not(None),
+                    exercise.c.user_id != user_id,
+                )
+            )
+        )
+        if custom_ids:
+            await session.execute(
+                insert(saved_custom_exercise)
+                .values([{"user_id": user_id, "exercise_id": eid} for eid in custom_ids])
+                .on_conflict_do_nothing()
+            )
+        await session.commit()
+    except BaseException:
+        await session.rollback()
+        raise
+    return await get_workout_template(session, user_id, post_id)
 
 
 def _owned_completed_workout_ids(user_id: int) -> sa.Select:
