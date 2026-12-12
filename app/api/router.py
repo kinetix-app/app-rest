@@ -8,6 +8,7 @@ from app.features.leagues.results_router import router as league_results_router
 from app.features.leagues.router import invitation_router
 from app.features.leagues.router import router as leagues_router
 from app.features.leagues.standings_router import router as league_standings_router
+from app.features.notifications.router import router as notifications_router
 from app.features.nutrition.router import (
     meal_router,
     nutrition_goal_router,
@@ -27,6 +28,7 @@ api_router.include_router(league_results_router)
 api_router.include_router(league_standings_router)
 api_router.include_router(invitation_router)
 api_router.include_router(accounts_router)
+api_router.include_router(notifications_router)
 api_router.include_router(auth_router)
 api_router.include_router(objective_router)
 api_router.include_router(progress_router)

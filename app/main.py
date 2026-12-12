@@ -19,6 +19,7 @@ from app.core.storage.azure import BlobStorage
 from app.core.upload_limit import UploadLimit
 from app.db.session import create_database_engine
 from app.features.accounts.upload_limit import ProfileUploadLimit
+from app.features.notifications.sender import CompositePushSender
 from app.features.posts.media import MAX_POST_REQUEST_BYTES, POST_REQUEST_LIMIT_DETAIL, POSTS_PATH
 
 logger = logging.getLogger("kinetix.requests")
@@ -35,6 +36,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         application.state.engine = engine
         application.state.session_factory = async_sessionmaker(engine, expire_on_commit=False)
         application.state.clerk_verifier = ClerkVerifier(configuration)
+        application.state.push_sender = CompositePushSender.from_settings(configuration)
         application.state.blob_storage = None
         try:
             if configuration.azure_storage_connection_string:
@@ -42,10 +44,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             yield
         finally:
             try:
-                if application.state.blob_storage is not None:
-                    await application.state.blob_storage.close()
+                await application.state.push_sender.close()
             finally:
-                await engine.dispose()
+                try:
+                    if application.state.blob_storage is not None:
+                        await application.state.blob_storage.close()
+                finally:
+                    await engine.dispose()
 
     application = FastAPI(title="Kinetix API", version="0.1.0", lifespan=lifespan)
     # Picture and routine uploads keep their own limiter; posts use the generic one.

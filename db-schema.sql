@@ -448,3 +448,20 @@ CREATE TABLE league_score (
     FOREIGN KEY (league_id, round_id) REFERENCES league_round (league_id, id),
     FOREIGN KEY (session_id, user_id) REFERENCES training_session (id, user_id)
 );
+
+-- Registered client installations for remote push notifications.
+CREATE TABLE push_device (
+    id BIGSERIAL PRIMARY KEY,
+    user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    installation_id VARCHAR(64) NOT NULL,
+    -- Values: android, ios
+    platform VARCHAR(16) NOT NULL,
+    -- Values: fcm, expo, apns
+    provider VARCHAR(16) NOT NULL,
+    push_token VARCHAR(4096) NOT NULL UNIQUE,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
+    UNIQUE (user_id, installation_id)
+);
+
+CREATE INDEX ix_push_device_user_id ON push_device (user_id);
