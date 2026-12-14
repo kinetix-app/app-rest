@@ -567,9 +567,9 @@ never publishes a post or starts a workout.
 |---|---|
 | `POST /api/v1/jams` | JSON `{"routine_id": 1}`. Returns `{jam, link: {token, expires_at}}` (201). 422 unless it is the caller's routine with at least one exercise. |
 | `GET /api/v1/jams` | The caller's 20 most recent Jams, newest first. |
-| `GET /api/v1/jams/{id}` | Participants only (404 otherwise). Title, creator, `expires_at`, `ended_at`, `is_open`, `is_creator`, participants with `finished`, and the caller's `my_session_id`. |
+| `GET /api/v1/jams/{id}` | Participants only (404 otherwise). Title, creator, `expires_at`, `ended_at`, `ended_by`, `is_open`, `is_creator`, participants with `finished`, and the caller's `my_session_id`. |
 | `POST /api/v1/jams/{id}/links` | Creator only (403). Another link for an open Jam (410 once closed). |
-| `POST /api/v1/jams/{id}/end` | Creator only (403). Closes the Jam; ending again keeps the first `ended_at`. |
+| `POST /api/v1/jams/{id}/end` | Any participant (404 otherwise) ends the Jam for everyone (Kinetix-043) and is recorded in `ended_by`. Ending an ended or expired Jam changes nothing. Connected participants are told over the live socket. |
 | `GET /api/v1/jams/{id}/progress` | Participants only. Each participant's `status` (`joined`, `training`, `finished`) and recorded `exercises` with their sets: the confirmed sets of their Jam draft while they train (drafts sync each confirmed set), then their completed workout. |
 | `GET /api/v1/jams/{id}/workout` | Participants only, open Jam (410 otherwise). The routine as `{title, exercises, skipped_exercises}`: exercises the caller cannot use are listed as skipped. 404 once the creator deleted the routine. |
 | `GET /api/v1/jam-invitations/{token}` | Preview before joining: title, creator, participant count, `expires_at`, `already_joined`. 404/410/403 as above. |
@@ -580,6 +580,8 @@ with `jam_id` (see [resumable workout drafts](#resumable-workout-drafts)); the a
 participate in that Jam (422 otherwise) and `jam_id` cannot change once saved (409).
 Finishing the draft creates the participant's own completed workout and links their first
 one to the Jam, which then reports them as `finished`.
+
+**Ending for everyone (Kinetix-043).** Ending is a separate action from finishing one's own workout. After the Jam ends nobody can join, open its workout or start a new Jam draft (422). Unfinished workouts follow a provisional DEC-06: a participant who was already training keeps their draft, can keep saving sets and finish it, and the workout stays in their history and linked to the Jam. Nothing is generated or completed for anyone. Revision `20261214_02` adds the nullable `jam.ended_by` and fills it with the creator for Jams ended before it.
 
 **Live updates (Kinetix-038).** `WS /api/v1/jams/{id}/live` pushes participants' recorded results while they train, without polling or a manual refresh:
 

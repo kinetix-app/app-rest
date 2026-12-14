@@ -105,16 +105,15 @@ async def post_link(jam_id: JamId, user: CurrentUser, session: DatabaseSession) 
         raise HTTPException(410, JAM_CLOSED) from None
 
 
-@router.post("/{jam_id}/end", responses=CREATOR_ACTION)
+@router.post("/{jam_id}/end", responses=NOT_FOUND)
 async def post_end(
     jam_id: JamId, request: Request, user: CurrentUser, session: DatabaseSession
 ) -> JamDetail:
+    """End the Jam for everyone. Any participant may; unfinished workouts are kept."""
     try:
         result = await service.end_jam(session, user.id, jam_id)
     except JamNotFound:
         raise HTTPException(404, JAM_NOT_FOUND) from None
-    except JamActionForbidden:
-        raise HTTPException(403, CREATOR_ONLY) from None
     publish(request, JamEvent(jam_id=jam_id, kind="jam"))
     return result
 
