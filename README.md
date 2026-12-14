@@ -581,6 +581,8 @@ participate in that Jam (422 otherwise) and `jam_id` cannot change once saved (4
 Finishing the draft creates the participant's own completed workout and links their first
 one to the Jam, which then reports them as `finished`.
 
+**Workout history (Kinetix-039).** A Jam workout is the participant's ordinary completed workout: finishing the draft creates their own `training_session`, and the Jam only links it through `jam_participant.training_session_id`. It is listed by `GET /api/v1/sessions` and `GET /api/v1/sessions/{id}` like any other workout, only to its owner, and stays there after the Jam ends or expires.
+
 **Sharing as done together.** Workout options and post workouts include `jam: {id, title, partners}` when the workout was done in a Jam (partners are the other participants). `POST /api/v1/posts` accepts an optional `jam_id`; it must be the Jam that workout belongs to (422 otherwise). Posts show `workout.jam` only when the author sent that `jam_id`, otherwise it is null.
 
 Revision `20261214_01` adds `jam`, `jam_participant` (indexed on `user_id`, unique
