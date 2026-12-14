@@ -159,6 +159,17 @@ async def test_populated_league_scoring_upgrade_and_downgrade(integration_url):
                 assert (
                     await rows(f"SELECT {round_fields} FROM league_round ORDER BY id") == old_rounds
                 )
+                assert (
+                    await execute("SELECT round_frequency FROM league WHERE id = :id", id=league_id)
+                ).scalar_one() == "weekly"
+                assert await rows("SELECT DISTINCT round_frequency FROM league_round") == [
+                    ("weekly",)
+                ]
+                for table in ("league", "league_round"):
+                    assert await rows(
+                        f"SELECT DISTINCT scoring_formula, minimum_workout_minutes, "
+                        f"daily_workout_limit FROM {table}"
+                    ) == [("gym_volume", 0, 1)]
                 assert await rows(f"SELECT {score_fields} FROM league_score") == old_scores
                 async with AsyncSession(bind=conn) as league_session:
                     await credit_completed_session(league_session, owner, no_credit)

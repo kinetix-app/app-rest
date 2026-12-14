@@ -19,3 +19,7 @@ class IdempotencyConflict(TrainingError):
 
 class RoutineInUse(TrainingError):
     """A resumable workout currently uses this routine."""
+
+
+class ExerciseInUse(TrainingError):
+    """An active routine, draft or workout prevents this exercise change."""

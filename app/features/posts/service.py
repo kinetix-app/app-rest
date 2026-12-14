@@ -14,10 +14,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.storage.azure import BlobStorage
 from app.features.accounts.models import Profile, User
+from app.features.leagues.membership import active_membership, eligible_at_close
+from app.features.leagues.models import league, league_member, league_round
+from app.features.leagues.result_models import league_result
+from app.features.leagues.scoring_rules import SCORING_RULE_COLUMNS, ScoringRules
 from app.features.notifications.inbox import Notification, record_notification
 from app.features.posts.errors import (
     CommentNotFound,
     EmptyPost,
+    InvalidPostTarget,
+    LeagueResultAlreadyShared,
+    LeagueResultUnavailable,
+    LeagueUnavailable,
     MediaMissing,
     MediaStorageUnavailable,
     PostActionForbidden,
@@ -26,6 +34,7 @@ from app.features.posts.errors import (
     WorkoutUnavailable,
 )
 from app.features.posts.media import (
+    MAX_POST_IMAGE_BYTES,
     POSTS_PATH,
     STORAGE_ERRORS,
     blob_prefix,
@@ -42,13 +51,18 @@ from app.features.posts.models import (
     post_like,
 )
 from app.features.posts.schemas import (
+    FEED_DESCRIPTION_LIMIT,
     CommentPage,
     CommentResponse,
+    LeagueResultOptions,
+    LeagueResultStanding,
+    LeagueResultSummary,
     LikeResponse,
     PostAuthor,
     PostMedia,
     PostPage,
     PostResponse,
+    UnsavedCustomExercise,
     WorkoutDetail,
     WorkoutExercise,
     WorkoutOptions,
@@ -57,44 +71,31 @@ from app.features.posts.schemas import (
     WorkoutTemplate,
     WorkoutTemplateExercise,
 )
+from app.features.posts.visibility import (
+    active_league_ids as _active_league_ids,
+)
+from app.features.posts.visibility import (
+    visible_posts as _visible_posts,
+)
 from app.features.social.service import friend_ids_query
 from app.features.training.models import (
     exercise,
     exercise_set,
+    saved_custom_exercise,
     session_exercise,
     training_session,
 )
-from app.features.training.schemas import ExerciseResponse
-from app.features.training.service import selectable_exercise
+from app.features.training.service import (
+    is_bookmarked,
+    present_exercise_image_url,
+    present_exercises_for_viewer,
+    selectable_exercise,
+)
 from app.features.training.units import display_weight
 
 users = User.__table__
 profiles = Profile.__table__
 FeedScope = Literal["everyone", "friends"]
-
-
-def _visible_posts(user_id: int) -> sa.Select:
-    """Own posts of any visibility, plus active authors' PUBLIC posts and their FRIENDS
-    posts when the caller is an accepted friend."""
-    return (
-        sa.select(post)
-        .select_from(post.join(users, users.c.id == post.c.user_id))
-        .where(
-            sa.or_(
-                post.c.user_id == user_id,
-                sa.and_(
-                    users.c.status == "active",
-                    sa.or_(
-                        post.c.visibility == PostVisibility.PUBLIC,
-                        sa.and_(
-                            post.c.visibility == PostVisibility.FRIENDS,
-                            post.c.user_id.in_(friend_ids_query(user_id)),
-                        ),
-                    ),
-                ),
-            )
-        )
-    )
 
 
 async def _visible_owner(
@@ -193,13 +194,118 @@ async def _workouts(session: AsyncSession, ids: set[int]) -> dict[int, WorkoutSu
     return result
 
 
-async def _hydrate(session: AsyncSession, user_id: int, rows: Sequence) -> list[PostResponse]:
+def _league_result_base_query() -> sa.Select:
+    return (
+        sa.select(
+            league_result.c.id,
+            league_result.c.league_id,
+            league_result.c.round_id,
+            league_result.c.snapshot,
+            league.c.name.label("league_name"),
+            league.c.timezone,
+            league_round.c.start_at,
+            league_round.c.end_at,
+            league_round.c.round_frequency,
+            *(league_round.c[name] for name in SCORING_RULE_COLUMNS),
+        )
+        .select_from(league_result)
+        .join(league_round, league_round.c.id == league_result.c.round_id)
+        .join(league, league.c.id == league_result.c.league_id)
+    )
+
+
+def _build_league_result_summary(row, author_id: int) -> LeagueResultSummary:
+    snapshot = row["snapshot"]
+    loser_ids = [int(uid) for uid in snapshot.get("loser_user_ids", []) if isinstance(uid, int)]
+    loser_set = set(loser_ids)
+    standings = [
+        LeagueResultStanding(
+            user_id=int(entry["user_id"]),
+            display_name=entry.get("display_name"),
+            score=str(entry["score"]),
+            position=int(entry["position"]),
+            is_loser=int(entry["user_id"]) in loser_set,
+        )
+        for entry in snapshot.get("standings", [])
+    ]
+    author_entry = next((entry for entry in standings if entry.user_id == author_id), None)
+    loser_names = [
+        entry.display_name for entry in standings if entry.is_loser and entry.display_name
+    ]
+    options = snapshot.get("penalty_options") or []
+    selected_index = snapshot.get("selected_penalty_index")
+    selected_penalty = (
+        str(options[selected_index])
+        if isinstance(selected_index, int) and 0 <= selected_index < len(options)
+        else None
+    )
+    return LeagueResultSummary(
+        result_id=row["id"],
+        league_id=row["league_id"],
+        league_name=row["league_name"],
+        round_id=row["round_id"],
+        round_frequency=row["round_frequency"],
+        scoring_rules=ScoringRules.from_columns(row),
+        start_at=row["start_at"],
+        end_at=row["end_at"],
+        timezone=row["timezone"],
+        author_score=author_entry.score if author_entry else None,
+        author_position=author_entry.position if author_entry else None,
+        author_is_loser=author_id in loser_set,
+        participant_count=len(standings),
+        loser_user_ids=loser_ids,
+        loser_names=loser_names,
+        standings=standings,
+        selected_penalty=selected_penalty,
+    )
+
+
+async def _league_results(session: AsyncSession, ids: set[int]) -> dict[int, object]:
+    if not ids:
+        return {}
+    return {
+        row["id"]: row
+        for row in (
+            await session.execute(_league_result_base_query().where(league_result.c.id.in_(ids)))
+        ).mappings()
+    }
+
+
+async def _league_names(session: AsyncSession, ids: set[int]) -> dict[int, str]:
+    if not ids:
+        return {}
+    return dict(
+        (
+            await session.execute(sa.select(league.c.id, league.c.name).where(league.c.id.in_(ids)))
+        ).all()
+    )
+
+
+def _format_description(text: str, *, truncate: bool) -> tuple[str, bool]:
+    if truncate and len(text) > FEED_DESCRIPTION_LIMIT:
+        return text[:FEED_DESCRIPTION_LIMIT], True
+    return text, False
+
+
+async def _hydrate(
+    session: AsyncSession,
+    user_id: int,
+    rows: Sequence,
+    *,
+    truncate_description: bool = False,
+) -> list[PostResponse]:
     if not rows:
         return []
     post_ids = [row["id"] for row in rows]
     authors = await _authors(session, {row["user_id"] for row in rows})
     workouts = await _workouts(
         session, {row["training_session_id"] for row in rows if row["training_session_id"]}
+    )
+    league_result_rows = await _league_results(
+        session, {row["league_result_id"] for row in rows if row["league_result_id"]}
+    )
+    league_names = await _league_names(
+        session, {row["league_id"] for row in rows if row["league_id"]}
     )
     media: dict[int, list[PostMedia]] = {}
     for row in (
@@ -242,25 +348,40 @@ async def _hydrate(session: AsyncSession, user_id: int, rows: Sequence) -> list[
             )
         )
     )
-    return [
-        PostResponse(
-            id=row["id"],
-            caption=row["caption"],
-            description=row["text"],
-            text=row["text"],
-            visibility=row["visibility"],
-            type=row["type"],
-            created_at=row["created_at"],
-            author=authors[row["user_id"]],
-            workout=workouts.get(row["training_session_id"]),
-            media=media.get(row["id"], []),
-            like_count=likes.get(row["id"], 0),
-            comment_count=comments.get(row["id"], 0),
-            liked_by_me=row["id"] in liked,
-            is_mine=row["user_id"] == user_id,
+    hydrated: list[PostResponse] = []
+    for row in rows:
+        description, description_truncated = _format_description(
+            row["text"], truncate=truncate_description
         )
-        for row in rows
-    ]
+        hydrated.append(
+            PostResponse(
+                id=row["id"],
+                caption=row["caption"],
+                description=description,
+                description_truncated=description_truncated,
+                text=description,
+                visibility=row["visibility"],
+                type=row["type"],
+                created_at=row["created_at"],
+                author=authors[row["user_id"]],
+                workout=workouts.get(row["training_session_id"]),
+                league_id=row["league_id"],
+                league_name=league_names.get(row["league_id"]),
+                league_result=(
+                    _build_league_result_summary(
+                        league_result_rows[row["league_result_id"]], row["user_id"]
+                    )
+                    if row["league_result_id"] in league_result_rows
+                    else None
+                ),
+                media=media.get(row["id"], []),
+                like_count=likes.get(row["id"], 0),
+                comment_count=comments.get(row["id"], 0),
+                liked_by_me=row["id"] in liked,
+                is_mine=row["user_id"] == user_id,
+            )
+        )
+    return hydrated
 
 
 async def list_feed(
@@ -272,16 +393,24 @@ async def list_feed(
 ) -> PostPage:
     query = _visible_posts(user_id).order_by(post.c.id.desc()).limit(limit + 1)
     if scope == "friends":
-        # The caller's own posts stay in the friends feed alongside friends' posts.
+        # Own posts, friends' posts, and posts linked to the caller's active leagues
+        # appear in the social feed while _visible_posts enforces audience rules.
         query = query.where(
-            sa.or_(post.c.user_id == user_id, post.c.user_id.in_(friend_ids_query(user_id)))
+            sa.or_(
+                post.c.user_id == user_id,
+                post.c.user_id.in_(friend_ids_query(user_id)),
+                sa.and_(
+                    post.c.league_id.is_not(None),
+                    post.c.league_id.in_(_active_league_ids(user_id)),
+                ),
+            )
         )
     if before_id is not None:
         query = query.where(post.c.id < before_id)
     rows = (await session.execute(query)).mappings().all()
     page = rows[:limit]
     return PostPage(
-        items=await _hydrate(session, user_id, page),
+        items=await _hydrate(session, user_id, page, truncate_description=True),
         next_before_id=page[-1]["id"] if len(rows) > limit else None,
     )
 
@@ -313,7 +442,10 @@ async def get_post_workout(session: AsyncSession, user_id: int, post_id: int) ->
             session_exercise.c.id,
             exercise.c.id.label("exercise_id"),
             exercise.c.name,
-            sa.case((selectable_exercise(user_id), exercise.c.image_url)).label("image_url"),
+            sa.case((exercise.c.deleted_at.is_(None), exercise.c.image_url)).label("image_url"),
+            sa.case((exercise.c.deleted_at.is_(None), exercise.c.picture_blob_name)).label(
+                "picture_blob_name"
+            ),
             exercise_set.c.set_number,
             exercise_set.c.reps,
             exercise_set.c.weight_kg,
@@ -334,7 +466,12 @@ async def get_post_workout(session: AsyncSession, user_id: int, post_id: int) ->
         item = exercises.setdefault(
             row.id,
             WorkoutExercise(
-                exercise_id=row.exercise_id, name=row.name, image_url=row.image_url, sets=[]
+                exercise_id=row.exercise_id,
+                name=row.name,
+                image_url=present_exercise_image_url(
+                    row.exercise_id, row.image_url, row.picture_blob_name
+                ),
+                sets=[],
             ),
         )
         if row.set_number is not None:
@@ -357,20 +494,85 @@ async def get_workout_template(
 ) -> WorkoutTemplate:
     workout = await get_post_workout(session, user_id, post_id)
     ids = {item.exercise_id for item in workout.detailed_exercises}
-    rows = await session.execute(
-        sa.select(exercise).where(exercise.c.id.in_(ids), selectable_exercise(user_id))
+    rows = (
+        (
+            await session.execute(
+                sa.select(
+                    exercise,
+                    is_bookmarked(user_id).label("bookmarked"),
+                    selectable_exercise(user_id).label("is_selectable"),
+                ).where(exercise.c.id.in_(ids), exercise.c.deleted_at.is_(None))
+            )
+        )
+        .mappings()
+        .all()
+        if ids
+        else []
     )
-    selectable = {row["id"]: ExerciseResponse.model_validate(row) for row in rows.mappings()}
+    presented = await present_exercises_for_viewer(session, rows, user_id)
+    is_selectable_by_id = {row["id"]: bool(row["is_selectable"]) for row in rows}
     exercises = []
     skipped = []
+    unsaved_by_id: dict[int, UnsavedCustomExercise] = {}
     for item in workout.detailed_exercises:
-        if item.exercise_id in selectable:
-            exercises.append(
-                WorkoutTemplateExercise(exercise=selectable[item.exercise_id], sets=item.sets)
-            )
+        ex_response = presented.get(item.exercise_id)
+        if ex_response is not None:
+            exercises.append(WorkoutTemplateExercise(exercise=ex_response, sets=item.sets))
+            if (
+                not is_selectable_by_id[ex_response.id]
+                and ex_response.is_custom
+                and ex_response.id not in unsaved_by_id
+            ):
+                unsaved_by_id[ex_response.id] = UnsavedCustomExercise(
+                    id=ex_response.id, name=ex_response.name
+                )
         else:
             skipped.append(item.name)
-    return WorkoutTemplate(title=workout.title, exercises=exercises, skipped_exercises=skipped)
+    return WorkoutTemplate(
+        title=workout.title,
+        exercises=exercises,
+        skipped_exercises=skipped,
+        unsaved_custom_exercises=list(unsaved_by_id.values()),
+    )
+
+
+async def save_workout_template_exercises(
+    session: AsyncSession, user_id: int, post_id: int
+) -> WorkoutTemplate:
+    try:
+        session_id = await session.scalar(
+            _visible_posts(user_id)
+            .with_only_columns(post.c.training_session_id)
+            .where(post.c.id == post_id)
+        )
+        if session_id is None:
+            raise PostNotFound
+        custom_ids = list(
+            await session.scalars(
+                sa.select(exercise.c.id)
+                .distinct()
+                .select_from(
+                    session_exercise.join(exercise, exercise.c.id == session_exercise.c.exercise_id)
+                )
+                .where(
+                    session_exercise.c.session_id == session_id,
+                    exercise.c.deleted_at.is_(None),
+                    exercise.c.user_id.is_not(None),
+                    exercise.c.user_id != user_id,
+                )
+            )
+        )
+        if custom_ids:
+            await session.execute(
+                insert(saved_custom_exercise)
+                .values([{"user_id": user_id, "exercise_id": eid} for eid in custom_ids])
+                .on_conflict_do_nothing()
+            )
+        await session.commit()
+    except BaseException:
+        await session.rollback()
+        raise
+    return await get_workout_template(session, user_id, post_id)
 
 
 def _owned_completed_workout_ids(user_id: int) -> sa.Select:
@@ -431,12 +633,198 @@ async def _upload_post_images(
         assert storage is not None
         try:
             for data in normalized:
-                names.append(f"{blob_prefix(user_id)}{uuid4().hex}.jpg")
+                names.append(f"{blob_prefix(user_id)}{uuid4().hex}.webp")
                 await storage.upload_post_media(names[-1], data)
         except STORAGE_ERRORS:
             await cleanup_media(storage, names, user_id)
             raise MediaStorageUnavailable from None
     return names
+
+
+async def list_league_result_options(
+    session: AsyncSession, user_id: int, selected_result_id: int | None
+) -> LeagueResultOptions:
+    eligible_base = (
+        _league_result_base_query()
+        .join(
+            league_member,
+            sa.and_(
+                league_member.c.league_id == league_result.c.league_id,
+                league_member.c.user_id == user_id,
+            ),
+        )
+        .where(
+            active_membership(),
+            league_member.c.joined_at.is_not(None),
+            league_member.c.joined_at < league_round.c.end_at,
+            eligible_at_close(league_result.c.league_id, user_id, league_round.c.end_at),
+        )
+    )
+    unshared_clause = ~sa.exists().where(
+        post.c.user_id == user_id, post.c.league_result_id == league_result.c.id
+    )
+    recent_rows = (
+        (
+            await session.execute(
+                eligible_base.where(unshared_clause)
+                .order_by(league_round.c.end_at.desc(), league_result.c.id.desc())
+                .limit(10)
+            )
+        )
+        .mappings()
+        .all()
+    )
+    items = [_build_league_result_summary(row, user_id) for row in recent_rows]
+    selected: LeagueResultSummary | None = None
+    selected_already_shared = False
+    if selected_result_id is not None:
+        selected = next((item for item in items if item.result_id == selected_result_id), None)
+        if selected is None:
+            row = (
+                (
+                    await session.execute(
+                        eligible_base.where(league_result.c.id == selected_result_id)
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if row is not None:
+                already_shared = await session.scalar(
+                    sa.select(
+                        sa.exists().where(
+                            post.c.user_id == user_id,
+                            post.c.league_result_id == selected_result_id,
+                        )
+                    )
+                )
+                if already_shared:
+                    selected_already_shared = True
+                else:
+                    selected = _build_league_result_summary(row, user_id)
+    return LeagueResultOptions(
+        items=items, selected=selected, selected_already_shared=selected_already_shared
+    )
+
+
+async def _require_active_league_member(
+    session: AsyncSession, user_id: int, league_id: int
+) -> None:
+    is_member = await session.scalar(
+        sa.select(
+            sa.exists().where(
+                league_member.c.league_id == league_id,
+                league_member.c.user_id == user_id,
+                active_membership(),
+            )
+        )
+    )
+    if not is_member:
+        raise LeagueUnavailable
+
+
+async def _require_shareable_league_result(
+    session: AsyncSession,
+    user_id: int,
+    league_result_id: int,
+    league_id: int | None,
+    post_type: PostType | None,
+    *,
+    lock: bool,
+) -> tuple[int, PostType]:
+    query = (
+        sa.select(league_result.c.id, league_result.c.league_id, league_result.c.snapshot)
+        .select_from(league_result)
+        .join(league_round, league_round.c.id == league_result.c.round_id)
+        .join(
+            league_member,
+            sa.and_(
+                league_member.c.league_id == league_result.c.league_id,
+                league_member.c.user_id == user_id,
+            ),
+        )
+        .where(
+            league_result.c.id == league_result_id,
+            active_membership(),
+            league_member.c.joined_at.is_not(None),
+            league_member.c.joined_at < league_round.c.end_at,
+            eligible_at_close(league_result.c.league_id, user_id, league_round.c.end_at),
+        )
+    )
+    if lock:
+        query = query.with_for_update(of=league_result)
+    row = (await session.execute(query)).mappings().one_or_none()
+    if row is None:
+        raise LeagueResultUnavailable
+    if league_id is not None and league_id != row["league_id"]:
+        raise InvalidPostTarget
+    if await session.scalar(
+        sa.select(post.c.id).where(
+            post.c.user_id == user_id, post.c.league_result_id == league_result_id
+        )
+    ):
+        raise LeagueResultAlreadyShared
+    snapshot = row["snapshot"]
+    options = snapshot.get("penalty_options") or []
+    idx = snapshot.get("selected_penalty_index")
+    has_penalty = isinstance(idx, int) and 0 <= idx < len(options)
+    losers = {int(uid) for uid in snapshot.get("loser_user_ids", []) if isinstance(uid, int)}
+    if post_type is None:
+        resolved_type = (
+            PostType.LEAGUE_PENALTY
+            if (has_penalty and user_id in losers)
+            else PostType.LEAGUE_RESULT
+        )
+    elif post_type == PostType.LEAGUE_PENALTY:
+        if not has_penalty:
+            raise InvalidPostTarget
+        resolved_type = PostType.LEAGUE_PENALTY
+    elif post_type == PostType.LEAGUE_RESULT:
+        resolved_type = PostType.LEAGUE_RESULT
+    else:
+        raise InvalidPostTarget
+    return row["league_id"], resolved_type
+
+
+async def _validate_post_target(
+    session: AsyncSession,
+    user_id: int,
+    *,
+    training_session_id: int | None,
+    league_id: int | None,
+    league_result_id: int | None,
+    post_type: PostType | None,
+    visibility: PostVisibility,
+    lock: bool,
+) -> tuple[int | None, PostType]:
+    if training_session_id is not None and league_result_id is not None:
+        raise InvalidPostTarget
+    if training_session_id is not None:
+        if post_type is not None:
+            raise InvalidPostTarget
+        await _require_shareable(session, user_id, training_session_id, lock=lock)
+        if visibility == PostVisibility.LEAGUE:
+            if league_id is None:
+                raise InvalidPostTarget
+            await _require_active_league_member(session, user_id, league_id)
+            return league_id, PostType.SESSION
+        if league_id is not None:
+            raise InvalidPostTarget
+        return None, PostType.SESSION
+    if league_result_id is not None:
+        return await _require_shareable_league_result(
+            session, user_id, league_result_id, league_id, post_type, lock=lock
+        )
+    if post_type is not None:
+        raise InvalidPostTarget
+    if visibility == PostVisibility.LEAGUE:
+        if league_id is None:
+            raise InvalidPostTarget
+        await _require_active_league_member(session, user_id, league_id)
+        return league_id, PostType.GENERAL
+    if league_id is not None:
+        raise InvalidPostTarget
+    return None, PostType.GENERAL
 
 
 async def create_post(
@@ -449,24 +837,58 @@ async def create_post(
     training_session_id: int | None,
     visibility: PostVisibility,
     images: Sequence[tuple[bytes, str | None]],
+    league_id: int | None = None,
+    league_result_id: int | None = None,
+    post_type: PostType | None = None,
+    max_image_bytes: int = MAX_POST_IMAGE_BYTES,
 ) -> PostResponse:
-    if training_session_id is None and not (caption or description or images):
+    if (
+        training_session_id is None
+        and league_result_id is None
+        and not (caption or description or images)
+    ):
         raise EmptyPost
-    normalized = [await asyncio.to_thread(normalize_post_image, *image) for image in images]
+    normalized = [
+        await asyncio.to_thread(normalize_post_image, *image, max_bytes=max_image_bytes)
+        for image in images
+    ]
     if normalized and storage is None:
         raise MediaStorageUnavailable
-    if training_session_id is not None:
-        # Fail fast before uploading; the insert transaction re-checks under a row lock.
+    # Fail fast before uploading; the insert transaction re-checks under a row lock.
+    if (
+        training_session_id is not None
+        or league_result_id is not None
+        or league_id is not None
+        or visibility == PostVisibility.LEAGUE
+        or post_type is not None
+    ):
         try:
-            await _require_shareable(session, user_id, training_session_id, lock=False)
+            await _validate_post_target(
+                session,
+                user_id,
+                training_session_id=training_session_id,
+                league_id=league_id,
+                league_result_id=league_result_id,
+                post_type=post_type,
+                visibility=visibility,
+                lock=False,
+            )
             await session.commit()
         except BaseException:
             await session.rollback()
             raise
     names = await _upload_post_images(storage, user_id, normalized)
     try:
-        if training_session_id is not None:
-            await _require_shareable(session, user_id, training_session_id, lock=True)
+        effective_league_id, resolved_type = await _validate_post_target(
+            session,
+            user_id,
+            training_session_id=training_session_id,
+            league_id=league_id,
+            league_result_id=league_result_id,
+            post_type=post_type,
+            visibility=visibility,
+            lock=True,
+        )
         post_id = await session.scalar(
             post.insert()
             .values(
@@ -474,8 +896,10 @@ async def create_post(
                 text=description,
                 user_id=user_id,
                 visibility=visibility,
-                type=PostType.GENERAL if training_session_id is None else PostType.SESSION,
+                type=resolved_type,
                 training_session_id=training_session_id,
+                league_id=effective_league_id,
+                league_result_id=league_result_id,
             )
             .returning(post.c.id)
         )
@@ -501,6 +925,8 @@ async def create_post(
     except IntegrityError:
         await session.rollback()
         await cleanup_media(storage, names, user_id)
+        if league_result_id is not None:
+            raise LeagueResultAlreadyShared from None
         raise WorkoutAlreadyShared from None
     except BaseException:
         await session.rollback()

@@ -1,25 +1,14 @@
-"""Approved fixed league formula and local calendar (version 1).
+"""Approved original league formula (version 1).
 
 Inputs use kg, repetitions and elapsed microseconds, including pauses. Only the
 final score is rounded, to an integer with Decimal ROUND_HALF_UP. No float math.
 """
 
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, date, datetime
 from decimal import ROUND_HALF_UP, Decimal, localcontext
 from zoneinfo import ZoneInfo
 
 FORMULA_VERSION = "gym-volume-elapsed-profile-v1-integer"
-
-
-def weekly_bounds(instant: datetime, timezone: str) -> tuple[datetime, datetime]:
-    """Monday inclusive to next Monday exclusive; preserve local DST transitions."""
-    zone = ZoneInfo(timezone)
-    day = instant.astimezone(zone).date()
-    monday = day - timedelta(days=day.weekday())
-    return (
-        datetime.combine(monday, time.min, zone).astimezone(UTC),
-        datetime.combine(monday + timedelta(days=7), time.min, zone).astimezone(UTC),
-    )
 
 
 def local_day(instant: datetime, timezone: str) -> date:

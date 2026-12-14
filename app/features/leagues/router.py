@@ -7,11 +7,13 @@ from fastapi import APIRouter, HTTPException, Path, Request, Response
 from app.core.auth.dependencies import CurrentUser
 from app.db.session import DatabaseSession
 from app.features.accounts.errors import PictureMissing, PictureStorageUnavailable
-from app.features.leagues import pictures, service
+from app.features.accounts.pictures import picture_media_type
+from app.features.leagues import lifecycle, pictures, service
 from app.features.leagues.configuration_router import router as configuration_router
 from app.features.leagues.errors import (
     InvitationExpired,
     InvitationNotFound,
+    LastLeagueAdmin,
     LeagueForbidden,
     LeagueNotFound,
     LeagueRoleChangeForbidden,
@@ -58,6 +60,46 @@ async def get_league(
         return await service.get_league(session, user.id, league_id)
     except LeagueNotFound:
         raise HTTPException(404, LEAGUE_NOT_FOUND) from None
+
+
+@router.delete(
+    "/{league_id}",
+    status_code=204,
+    responses={
+        403: {"description": "Administrator required"},
+        404: {"description": "League not found"},
+    },
+)
+async def delete_league(
+    league_id: LeagueId, user: CurrentUser, session: DatabaseSession, request: Request
+) -> Response:
+    try:
+        await lifecycle.delete_league(session, user.id, league_id, request.app.state.blob_storage)
+    except LeagueNotFound:
+        raise HTTPException(404, LEAGUE_NOT_FOUND) from None
+    except LeagueForbidden:
+        raise HTTPException(403, LEAGUE_ADMIN_REQUIRED) from None
+    return Response(status_code=204)
+
+
+@router.delete(
+    "/{league_id}/members/me",
+    status_code=204,
+    responses={
+        404: {"description": "League or membership not found"},
+        409: {"description": "The last administrator must appoint another administrator"},
+    },
+)
+async def leave_league(
+    league_id: LeagueId, user: CurrentUser, session: DatabaseSession
+) -> Response:
+    try:
+        await lifecycle.leave_league(session, user.id, league_id)
+    except LeagueNotFound:
+        raise HTTPException(404, LEAGUE_NOT_FOUND) from None
+    except LastLeagueAdmin:
+        raise HTTPException(409, "Appoint another league administrator before leaving") from None
+    return Response(status_code=204)
 
 
 @router.patch(
@@ -159,7 +201,9 @@ async def get_invitation_picture(
             session, token, request.app.state.blob_storage
         )
         return Response(
-            data, media_type="image/jpeg", headers={"Cache-Control": "private, no-store"}
+            data,
+            media_type=picture_media_type(data),
+            headers={"Cache-Control": "private, no-store"},
         )
     except InvitationNotFound, PictureMissing:
         raise HTTPException(404, "Invitation picture not found") from None

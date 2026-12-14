@@ -41,6 +41,11 @@ async def test_completion_hook_and_retry_snapshot(league_api, monkeypatch):  # n
         )
         # Source begins after incorporation, within its current calendar round.
         await session.execute(
+            league.update()
+            .where(league.c.id == created["id"])
+            .values(created_at=now - timedelta(hours=2))
+        )
+        await session.execute(
             league_member.update()
             .where(league_member.c.league_id == created["id"])
             .values(joined_at=now - timedelta(hours=2))
@@ -118,7 +123,9 @@ async def test_replacement_cutoffs_and_concurrency(league_api):  # noqa: F811
         )
         lid = await session.scalar(
             league.insert()
-            .values(name="test", timezone="UTC", created_by=user)
+            .values(
+                name="test", timezone="UTC", created_by=user, created_at=start - timedelta(days=1)
+            )
             .returning(league.c.id)
         )
         await session.execute(
@@ -220,7 +227,9 @@ async def test_missing_inputs_and_closed_source_are_not_credited(league_api):  #
     async with sessions.begin() as session:
         lid = await session.scalar(
             league.insert()
-            .values(name="test", timezone="UTC", created_by=user)
+            .values(
+                name="test", timezone="UTC", created_by=user, created_at=start - timedelta(days=1)
+            )
             .returning(league.c.id)
         )
         await session.execute(
@@ -292,7 +301,9 @@ async def test_same_routine_sources_use_each_leagues_local_start_day(league_api)
         for zone in ("UTC", "America/Los_Angeles"):
             lid = await session.scalar(
                 league.insert()
-                .values(name=zone, timezone=zone, created_by=user)
+                .values(
+                    name=zone, timezone=zone, created_by=user, created_at=first - timedelta(days=1)
+                )
                 .returning(league.c.id)
             )
             await session.execute(

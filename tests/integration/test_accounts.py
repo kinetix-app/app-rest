@@ -585,9 +585,10 @@ async def test_private_picture_upload_isolation_replacement_and_failure(
             assert (await anonymous.get(f"{container.url}/{first_blob}")).status_code in (403, 404)
         fetched = await client.get(route, headers=alice)
         assert fetched.status_code == 200
-        assert fetched.headers["content-type"] == "image/jpeg"
+        assert fetched.headers["content-type"] == "image/webp"
         assert fetched.headers["cache-control"] == "private, no-store"
         with Image.open(BytesIO(fetched.content)) as decoded:
+            assert decoded.format == "WEBP"
             assert not decoded.getexif()
         assert (await client.get(route)).status_code == 401
         assert (await client.get(route, headers=bob)).status_code == 404
@@ -600,7 +601,7 @@ async def test_private_picture_upload_isolation_replacement_and_failure(
         assert patched.json()["profile"]["picture_url"] == route
         assert (await upload(b"broken")).status_code == 422
         assert (await upload(image(), "text/plain")).status_code == 415
-        assert (await upload(image(), "image/jpeg")).status_code == 415
+        assert (await upload(b"<svg/>", "image/svg+xml")).status_code == 415
         assert (await upload(b"a" * (5 * 1024 * 1024 + 1))).status_code == 413
         assert (await client.get(route, headers=alice)).content == fetched.content
         # Provider failure cannot overwrite the old reference.

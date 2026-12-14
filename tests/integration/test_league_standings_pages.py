@@ -5,9 +5,8 @@ from datetime import UTC, datetime, timedelta
 import httpx
 import pytest
 
-from app.features.leagues.calculation import weekly_bounds
+from app.features.leagues.calendar import ensure_round, weekly_bounds
 from app.features.leagues.models import league, league_member
-from app.features.leagues.scoring import ensure_round
 from tests.integration.test_league_membership import league_api  # noqa: F401
 from tests.integration.test_league_standings import seed_score
 
@@ -61,7 +60,13 @@ async def test_ranked_pages_and_member_history_keep_round_and_privacy(league_api
         catalog["current_round_id"],
         prior.id,
     ]
-    assert set(catalog["rounds"][0]) == {"id", "start_at", "end_at"}
+    assert set(catalog["rounds"][0]) == {
+        "id",
+        "start_at",
+        "end_at",
+        "round_frequency",
+        "scoring_rules",
+    }
     assert (await client.get(path + "/standings/rounds", auth=eve)).status_code == 404
 
     async def get_page(**params):

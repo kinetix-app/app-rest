@@ -1,6 +1,6 @@
 """Admin role changes preserve league ownership and scoring provenance."""
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 
 import httpx
 import pytest
@@ -37,7 +37,7 @@ async def test_role_changes_preserve_creator_join_date_and_score_history(league_
     original_joined = member(joined, b)["joined_at"]
     assert (await change(bob, a, "member")).status_code == 403
     async with sessions.begin() as session:
-        await seed_score(session, lid, b, datetime.now(UTC) - timedelta(minutes=1), 10)
+        await seed_score(session, lid, b, datetime.now(UTC), 10)
     history_url = f"{path}/members/{b}/score-history"
     history = (await client.get(history_url, auth=bob)).json()
     assert len(history["items"]) == 1

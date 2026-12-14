@@ -88,3 +88,24 @@ def test_clerk_secret_is_hidden():
     )
     assert secret not in repr(settings)
     assert settings.clerk_secret_key.get_secret_value() == secret
+
+
+def test_max_image_upload_mb_defaults_and_bounds():
+    default_settings = Settings(_env_file=None, database_url="postgresql://user:test@db/name")
+    assert default_settings.max_image_upload_mb == 5
+    assert default_settings.max_image_upload_bytes == 5 * 1024 * 1024
+
+    custom_settings = Settings(
+        _env_file=None,
+        database_url="postgresql://user:test@db/name",
+        max_image_upload_mb=10,
+    )
+    assert custom_settings.max_image_upload_bytes == 10 * 1024 * 1024
+
+    for invalid in (0, -1, 51):
+        with pytest.raises(ValidationError):
+            Settings(
+                _env_file=None,
+                database_url="postgresql://user:test@db/name",
+                max_image_upload_mb=invalid,
+            )
