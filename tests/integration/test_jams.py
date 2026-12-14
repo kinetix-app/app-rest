@@ -419,11 +419,29 @@ async def test_a_jam_workout_can_be_shared_as_done_together(jams_api):
         "/api/v1/posts", auth=api.bob, data={"caption": "Hi", "jam_id": str(jam_id)}
     )
     assert free.status_code == 422
+    # Kinetix-041: a collaborative Jam post can only be public.
+    for visibility in ("FRIENDS", "PRIVATE", "LEAGUE"):
+        hidden = await api.client.post(
+            "/api/v1/posts",
+            auth=api.bob,
+            data={
+                "training_session_id": str(session_id),
+                "jam_id": str(jam_id),
+                "visibility": visibility,
+            },
+        )
+        assert hidden.status_code == 422, visibility
+        assert hidden.json()["detail"] == "Jam posts are always public"
     shared = await api.client.post(
         "/api/v1/posts",
         auth=api.bob,
-        data={"training_session_id": str(session_id), "jam_id": str(jam_id)},
+        data={
+            "training_session_id": str(session_id),
+            "jam_id": str(jam_id),
+            "visibility": "PUBLIC",
+        },
     )
+    assert shared.json()["visibility"] == "PUBLIC"
     assert shared.status_code == 201, shared.text
     seen = (await api.client.get(f"/api/v1/posts/{shared.json()['id']}", auth=api.alice)).json()
     assert seen["workout"]["jam"]["partners"][0]["id"] == api.alice_id

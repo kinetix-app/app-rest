@@ -581,7 +581,7 @@ participate in that Jam (422 otherwise) and `jam_id` cannot change once saved (4
 Finishing the draft creates the participant's own completed workout and links their first
 one to the Jam, which then reports them as `finished`.
 
-**Sharing as done together.** Workout options and post workouts include `jam: {id, title, partners}` when the workout was done in a Jam (partners are the other participants). `POST /api/v1/posts` accepts an optional `jam_id`; it must be the Jam that workout belongs to (422 otherwise). Posts show `workout.jam` only when the author sent that `jam_id`, otherwise it is null.
+**Sharing as done together.** Workout options and post workouts include `jam: {id, title, partners}` when the workout was done in a Jam (partners are the other participants). `POST /api/v1/posts` accepts an optional `jam_id`; it must be the Jam that workout belongs to (422 otherwise). Posts show `workout.jam` only when the author sent that `jam_id`, otherwise it is null. Collaborative Jam posts are public only (Kinetix-041): a post with `jam_id` and any other `visibility` gets 422 "Jam posts are always public". When other participants are warned is pending DEC-06.
 
 Revision `20261214_01` adds `jam`, `jam_participant` (indexed on `user_id`, unique
 `training_session_id`), `jam_link` (indexed on `jam_id`) and the nullable `post.jam_id`.

@@ -24,6 +24,7 @@ from app.features.posts.errors import (
     EmptyPost,
     InvalidPostTarget,
     JamMismatch,
+    JamPostNotPublic,
     LeagueResultAlreadyShared,
     LeagueResultUnavailable,
     LeagueUnavailable,
@@ -930,6 +931,9 @@ async def create_post(
         raise EmptyPost
     if training_session_id is None and jam_id is not None:
         raise JamMismatch
+    # Kinetix-041: collaborative Jam posts can only be public.
+    if jam_id is not None and visibility != PostVisibility.PUBLIC:
+        raise JamPostNotPublic
     normalized = [
         await asyncio.to_thread(normalize_post_image, *image, max_bytes=max_image_bytes)
         for image in images
