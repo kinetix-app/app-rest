@@ -581,6 +581,16 @@ participate in that Jam (422 otherwise) and `jam_id` cannot change once saved (4
 Finishing the draft creates the participant's own completed workout and links their first
 one to the Jam, which then reports them as `finished`.
 
+**Live updates (Kinetix-038).** `WS /api/v1/jams/{id}/live` pushes participants' recorded results while they train, without polling or a manual refresh:
+
+1. Within 10 seconds of connecting, the client sends `{"type": "auth", "authorization": "<Authorization header value>"}` (Basic or Bearer, as for HTTP). Browsers cannot set WebSocket headers, and a first message keeps credentials out of URLs and logs.
+2. The server checks the account and Jam membership, then sends `{"type": "snapshot", "jam", "progress"}`. Clients reload from this snapshot after every (re)connection, so changes made while disconnected are not missed.
+3. After a participant's Jam draft is saved, discarded or finished, every connected participant receives `{"type": "participant", "jam_id", "participant_id", "client_session_id", "session_id", "participant"}` with that person's persisted status and sets (reps, weight, duration, distance).
+4. When someone joins or the Jam ends, sockets receive `{"type": "jam", "jam", "progress"}`.
+5. `{"type": "ping"}` is answered with `{"type": "pong"}`.
+
+Close codes: `4401` invalid or missing credentials, `4403` account denied, `4404` no such Jam or not a participant, `1013` authentication temporarily unavailable. Routes publish an event only after the change is committed, and each socket reloads the persisted values it may see with a short database session, so events never carry stale or unauthorized data. The event hub lives in the API process: production runs a single Uvicorn process, and more workers or instances need shared event infrastructure (for example Redis, or Postgres LISTEN/NOTIFY on a direct, non-pooled connection) first.
+
 **Sharing as done together.** Workout options and post workouts include `jam: {id, title, partners}` when the workout was done in a Jam (partners are the other participants). `POST /api/v1/posts` accepts an optional `jam_id`; it must be the Jam that workout belongs to (422 otherwise). Posts show `workout.jam` only when the author sent that `jam_id`, otherwise it is null.
 
 Revision `20261214_01` adds `jam`, `jam_participant` (indexed on `user_id`, unique
