@@ -16,11 +16,20 @@ MAX_PICTURE_REQUEST_BYTES = MAX_PICTURE_BYTES + _MULTIPART_OVERHEAD_BYTES
 def _request_limit(
     scope: Scope, picture_request_bytes: int, routine_request_bytes: int
 ) -> int | None:
-    if scope["type"] != "http" or scope["method"] != "POST":
+    if scope["type"] != "http":
         return None
+    method = scope["method"]
     path = scope["path"].rstrip("/")
+    if method == "PATCH":
+        if re.fullmatch(r"/api/v1/exercises/\d+", path, flags=re.ASCII):
+            return picture_request_bytes
+        return None
+    if method != "POST":
+        return None
     if path == "/api/v1/routines":
         return routine_request_bytes
+    if path == "/api/v1/exercises":
+        return picture_request_bytes
     if path == "/api/v1/leagues/configuration" or re.fullmatch(
         r"/api/v1/leagues/\d+/configuration", path, flags=re.ASCII
     ):

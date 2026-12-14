@@ -589,6 +589,7 @@ async def test_catalogue_groups_name_search_and_summary_projection(training_api)
         "equipments",
         "image_url",
         "bookmarked",
+        "is_custom",
     }
     literal = await api.client.get("/api/v1/exercises", auth=api.alice, params={"name": "%_"})
     assert [item["id"] for item in literal.json()["items"]] == [api.own]

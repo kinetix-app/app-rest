@@ -51,8 +51,13 @@ from app.features.training.models import (
     routine_exercise_set,
     session_draft,
 )
-from app.features.training.schemas import DraftSnapshot, ExerciseResponse
-from app.features.training.service import selectable_exercise
+from app.features.training.schemas import DraftSnapshot
+from app.features.training.service import (
+    is_bookmarked,
+    present_exercise_image_url,
+    present_exercises_for_viewer,
+    selectable_exercise,
+)
 from app.features.training.units import display_weight
 
 JAM_LIFETIME = timedelta(hours=24)
@@ -347,17 +352,19 @@ async def get_workout(session: AsyncSession, user_id: int, jam_id: int) -> Worko
             .order_by(routine_exercise.c.exercise_order, routine_exercise.c.id)
         )
     ).all()
-    selectable = {
-        item["id"]: ExerciseResponse.model_validate(item)
-        for item in (
+    rows = (
+        (
             await session.execute(
-                sa.select(exercise).where(
+                sa.select(exercise, is_bookmarked(user_id).label("bookmarked")).where(
                     exercise.c.id.in_([slot.exercise_id for slot in slots]),
                     selectable_exercise(user_id),
                 )
             )
-        ).mappings()
-    }
+        )
+        .mappings()
+        .all()
+    )
+    selectable = await present_exercises_for_viewer(session, rows, user_id)
     sets: dict[int, list[WorkoutSet]] = {}
     for item in await session.execute(
         sa.select(routine_exercise_set)
@@ -434,8 +441,11 @@ async def _draft_exercises(
                 sa.select(
                     exercise.c.id,
                     exercise.c.name,
-                    sa.case((selectable_exercise(viewer_id), exercise.c.image_url)).label(
+                    sa.case((exercise.c.deleted_at.is_(None), exercise.c.image_url)).label(
                         "image_url"
+                    ),
+                    sa.case((exercise.c.deleted_at.is_(None), exercise.c.picture_blob_name)).label(
+                        "picture_blob_name"
                     ),
                 ).where(exercise.c.id.in_(ids))
             )
@@ -452,7 +462,11 @@ async def _draft_exercises(
                 WorkoutExercise(
                     exercise_id=item.exercise_id,
                     name=names[item.exercise_id].name,
-                    image_url=names[item.exercise_id].image_url,
+                    image_url=present_exercise_image_url(
+                        item.exercise_id,
+                        names[item.exercise_id].image_url,
+                        names[item.exercise_id].picture_blob_name,
+                    ),
                     sets=[
                         WorkoutSet(
                             set_number=number,
@@ -488,7 +502,6 @@ async def get_progress(session: AsyncSession, user_id: int, jam_id: int) -> JamP
     ).all()
     finished = await workout_exercises(
         session,
-        user_id,
         {member.training_session_id for member in members if member.training_session_id},
     )
     training = await _draft_exercises(

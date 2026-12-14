@@ -1,13 +1,17 @@
 """Owned routine transactions and catalogue queries."""
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from typing import Any, Literal
 
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
+from app.features.accounts.models import Profile
 from app.features.accounts.pictures import blob_revision
+from app.features.posts.models import post
+from app.features.posts.visibility import visible_posts
 from app.features.training.errors import InvalidSelection, TrainingNotFound
 from app.features.training.history import last_configurations
 from app.features.training.models import (
@@ -16,12 +20,15 @@ from app.features.training.models import (
     routine,
     routine_exercise,
     routine_exercise_set,
+    saved_custom_exercise,
+    session_exercise,
     training_session,
 )
 from app.features.training.schemas import (
     BodyPartList,
     ExerciseBookmarkResponse,
     ExerciseConfiguration,
+    ExerciseCreator,
     ExercisePage,
     ExerciseResponse,
     ExerciseSelection,
@@ -43,11 +50,20 @@ from app.features.training.units import WeightUnit, display_weight
 
 def selectable_exercise(user_id: int) -> ColumnElement[bool]:
     # Nullable ownership is not publication. Only the explicit seed's global
-    # catalogue and the current account's gym exercises are selectable.
+    # catalogue, the current account's active exercises, and saved custom
+    # exercises from other users are selectable.
+    is_saved = sa.exists(
+        sa.select(1).where(
+            saved_custom_exercise.c.user_id == user_id,
+            saved_custom_exercise.c.exercise_id == exercise.c.id,
+        )
+    )
     return sa.and_(
+        exercise.c.deleted_at.is_(None),
         exercise.c.activity_type.in_(("gym", "cardio")),
         sa.or_(
             exercise.c.user_id == user_id,
+            is_saved,
             sa.and_(
                 exercise.c.user_id.is_(None),
                 exercise.c.source == "ascend_edb_v2",
@@ -58,12 +74,108 @@ def selectable_exercise(user_id: int) -> ColumnElement[bool]:
     )
 
 
-_EXERCISE_SUMMARY_COLUMNS = tuple(
-    exercise.c[key] for key in ExerciseSummary.model_fields if key != "bookmarked"
+def accessible_exercise(user_id: int) -> ColumnElement[bool]:
+    """Selectable exercises plus non-deleted exercises appearing in a visible post's workout."""
+    visible_post_sessions = (
+        visible_posts(user_id)
+        .with_only_columns(post.c.training_session_id)
+        .where(post.c.training_session_id.is_not(None))
+    )
+    in_visible_post = sa.and_(
+        exercise.c.deleted_at.is_(None),
+        sa.exists(
+            sa.select(1).where(
+                session_exercise.c.exercise_id == exercise.c.id,
+                session_exercise.c.session_id.in_(visible_post_sessions),
+            )
+        ),
+    )
+    return sa.or_(selectable_exercise(user_id), in_visible_post)
+
+
+def present_exercise_image_url(
+    exercise_id: int, image_url: str | None, picture_blob_name: str | None
+) -> str | None:
+    revision = blob_revision(picture_blob_name)
+    if revision:
+        return f"/api/v1/exercises/{exercise_id}/picture?v={revision}"
+    return image_url
+
+
+async def load_exercise_creators(
+    session: AsyncSession, owner_ids: set[int]
+) -> dict[int, ExerciseCreator]:
+    if not owner_ids:
+        return {}
+    rows = await session.execute(
+        sa.select(Profile.user_id, Profile.display_name).where(Profile.user_id.in_(owner_ids))
+    )
+    display_names = {row.user_id: row.display_name for row in rows}
+    return {
+        owner_id: ExerciseCreator(id=owner_id, display_name=display_names.get(owner_id))
+        for owner_id in owner_ids
+    }
+
+
+def present_exercise(
+    row: Mapping[str, Any],
+    *,
+    viewer_id: int | None = None,
+    creator: ExerciseCreator | None = None,
+) -> ExerciseResponse:
+    data = dict(row)
+    owner_id = data.get("user_id")
+    data["is_custom"] = owner_id is not None
+    data["is_creator"] = viewer_id is not None and owner_id == viewer_id
+    data["creator"] = creator if (owner_id is not None and owner_id != viewer_id) else None
+    data["image_url"] = present_exercise_image_url(
+        data["id"], data.get("image_url"), data.get("picture_blob_name")
+    )
+    return ExerciseResponse.model_validate(data)
+
+
+async def present_exercises_for_viewer(
+    session: AsyncSession, rows: Sequence[Mapping[str, Any]], viewer_id: int
+) -> dict[int, ExerciseResponse]:
+    owner_ids = {
+        row["user_id"]
+        for row in rows
+        if row.get("user_id") is not None and row["user_id"] != viewer_id
+    }
+    creators = await load_exercise_creators(session, owner_ids)
+    return {
+        row["id"]: present_exercise(
+            row,
+            viewer_id=viewer_id,
+            creator=creators.get(row["user_id"]) if row.get("user_id") is not None else None,
+        )
+        for row in rows
+    }
+
+
+def present_exercise_summary(row: Mapping[str, Any]) -> ExerciseSummary:
+    data = dict(row)
+    data["is_custom"] = data.get("user_id") is not None
+    data["image_url"] = present_exercise_image_url(
+        data["id"], data.get("image_url"), data.get("picture_blob_name")
+    )
+    return ExerciseSummary.model_validate(data)
+
+
+_EXERCISE_SUMMARY_COLUMNS = (
+    exercise.c.id,
+    exercise.c.user_id,
+    exercise.c.name,
+    exercise.c.activity_type,
+    exercise.c.body_parts,
+    exercise.c.target_muscles,
+    exercise.c.equipments,
+    exercise.c.image_url,
+    exercise.c.picture_blob_name,
 )
 
 
-def _is_bookmarked(user_id: int) -> ColumnElement[bool]:
+def is_bookmarked(user_id: int) -> ColumnElement[bool]:
     return sa.exists(
         sa.select(1).where(
             exercise_bookmark.c.user_id == user_id,
@@ -82,16 +194,21 @@ async def list_exercises(
     body_part: Sequence[str] | str | None = None,
     activity_type: str | None = None,
     bookmarked: bool | None = None,
+    origin: Literal["catalogue", "custom"] | None = None,
 ) -> ExercisePage:
     # Project only list-card data; instructions/media variants remain in detail.
-    is_bookmarked = _is_bookmarked(user_id)
-    query = sa.select(*_EXERCISE_SUMMARY_COLUMNS, is_bookmarked.label("bookmarked")).where(
+    bookmarked_expr = is_bookmarked(user_id)
+    query = sa.select(*_EXERCISE_SUMMARY_COLUMNS, bookmarked_expr.label("bookmarked")).where(
         selectable_exercise(user_id)
     )
+    if origin == "custom":
+        query = query.where(exercise.c.user_id.is_not(None))
+    elif origin == "catalogue":
+        query = query.where(exercise.c.user_id.is_(None))
     if bookmarked is True:
-        query = query.where(is_bookmarked)
+        query = query.where(bookmarked_expr)
     elif bookmarked is False:
-        query = query.where(~is_bookmarked)
+        query = query.where(~bookmarked_expr)
     if activity_type is not None:
         query = query.where(exercise.c.activity_type == activity_type)
     if name and name.strip():
@@ -115,7 +232,7 @@ async def list_exercises(
         await session.execute(query.order_by(exercise.c.id).limit(limit).offset(offset))
     ).mappings()
     return ExercisePage(
-        items=[ExerciseSummary.model_validate(row) for row in rows], limit=limit, offset=offset
+        items=[present_exercise_summary(row) for row in rows], limit=limit, offset=offset
     )
 
 
@@ -149,8 +266,8 @@ async def get_exercise(session: AsyncSession, user_id: int, exercise_id: int) ->
     row = (
         (
             await session.execute(
-                sa.select(exercise, _is_bookmarked(user_id).label("bookmarked")).where(
-                    exercise.c.id == exercise_id, selectable_exercise(user_id)
+                sa.select(exercise, is_bookmarked(user_id).label("bookmarked")).where(
+                    exercise.c.id == exercise_id, accessible_exercise(user_id)
                 )
             )
         )
@@ -159,7 +276,7 @@ async def get_exercise(session: AsyncSession, user_id: int, exercise_id: int) ->
     )
     if row is None:
         raise TrainingNotFound
-    return ExerciseResponse.model_validate(row)
+    return (await present_exercises_for_viewer(session, [row], user_id))[exercise_id]
 
 
 async def set_exercise_bookmark(
@@ -278,17 +395,19 @@ async def get_routine(
         .all()
     )
     ids = [slot["id"] for slot in slots]
-    exercises = {
-        row["id"]: ExerciseResponse.model_validate(row)
-        for row in (
+    exercise_rows = (
+        (
             await session.execute(
                 sa.select(exercise).where(
                     exercise.c.id.in_([slot["exercise_id"] for slot in slots]),
                     selectable_exercise(user_id),
                 )
             )
-        ).mappings()
-    }
+        )
+        .mappings()
+        .all()
+    )
+    exercises = await present_exercises_for_viewer(session, exercise_rows, user_id)
     if any(slot["exercise_id"] not in exercises for slot in slots):
         raise TrainingNotFound
     defaults: dict[int, list[SetResponse]] = {}
