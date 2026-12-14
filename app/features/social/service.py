@@ -5,6 +5,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.features.accounts.models import Profile, User
+from app.features.notifications.inbox import record_notification
 from app.features.social.errors import PersonNotFound, RequestNotFound, SelfFriendship
 from app.features.social.models import FriendshipStatus, friendship
 from app.features.social.schemas import (
@@ -264,7 +265,7 @@ async def send_request(session: AsyncSession, user_id: int, person_id: int) -> R
         row = await _pair_row(session, user_id, person_id, lock=True)
         if row is None:
             low, high = pair(user_id, person_id)
-            await session.execute(
+            inserted = await session.execute(
                 insert(friendship)
                 .values(
                     user_low_id=low,
@@ -275,13 +276,17 @@ async def send_request(session: AsyncSession, user_id: int, person_id: int) -> R
                 .on_conflict_do_nothing(
                     index_elements=[friendship.c.user_low_id, friendship.c.user_high_id]
                 )
+                .returning(friendship.c.requester_id)
             )
+            if inserted.scalar_one_or_none() is not None:
+                await record_notification(session, person_id, user_id, "friend_request", user_id)
             # A concurrent request from either side may have won the insert.
             row = await _pair_row(session, user_id, person_id, lock=True)
         state = _relationship(user_id, row)
         if state == "incoming":
             # Both want to be friends: requesting back accepts.
             await _accept(session, user_id, person_id)
+            await record_notification(session, person_id, user_id, "friend_accepted", user_id)
             state = "friends"
         await session.commit()
     except BaseException:
@@ -301,6 +306,7 @@ async def accept_request(
             raise RequestNotFound
         if state == "incoming":
             await _accept(session, user_id, person_id)
+            await record_notification(session, person_id, user_id, "friend_accepted", user_id)
         await session.commit()
     except BaseException:
         await session.rollback()

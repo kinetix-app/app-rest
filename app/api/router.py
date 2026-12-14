@@ -8,6 +8,7 @@ from app.features.leagues.results_router import router as league_results_router
 from app.features.leagues.router import invitation_router
 from app.features.leagues.router import router as leagues_router
 from app.features.leagues.standings_router import router as league_standings_router
+from app.features.notifications.inbox import router as inbox_router
 from app.features.notifications.router import router as notifications_router
 from app.features.nutrition.router import (
     meal_router,
@@ -22,6 +23,7 @@ from app.features.social.router import friends_router, people_router
 from app.features.training.router import router as training_router
 
 api_router = APIRouter(prefix="/api/v1")
+api_router.include_router(inbox_router)
 
 api_router.include_router(leagues_router)
 api_router.include_router(league_results_router)

@@ -2,7 +2,7 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Path, Query, Response
+from fastapi import APIRouter, HTTPException, Path, Query, Request, Response
 
 from app.core.auth.dependencies import CurrentUser
 from app.core.storage.azure import AzureStorage
@@ -10,6 +10,7 @@ from app.db.session import DatabaseSession
 from app.features.accounts import pictures
 from app.features.accounts.errors import PictureMissing, PictureStorageUnavailable
 from app.features.accounts.service import AccountDenied
+from app.features.notifications.friend_push import deliver_friend_events
 from app.features.social import service
 from app.features.social.errors import PersonNotFound, RequestNotFound, SelfFriendship
 from app.features.social.schemas import (
@@ -98,10 +99,12 @@ async def get_requests(user: CurrentUser, session: DatabaseSession) -> FriendReq
     },
 )
 async def post_request(
-    data: FriendRequestCreate, user: CurrentUser, session: DatabaseSession
+    data: FriendRequestCreate, user: CurrentUser, session: DatabaseSession, request: Request
 ) -> RelationshipResponse:
     try:
-        return await service.send_request(session, user.id, data.user_id)
+        result = await service.send_request(session, user.id, data.user_id)
+        await deliver_friend_events(session, request)
+        return result
     except SelfFriendship:
         raise HTTPException(422, "You cannot add yourself") from None
     except PersonNotFound:
@@ -113,10 +116,12 @@ async def post_request(
     responses={404: {"description": "No friend request from this person"}},
 )
 async def accept_request(
-    person_id: PersonId, user: CurrentUser, session: DatabaseSession
+    person_id: PersonId, user: CurrentUser, session: DatabaseSession, request: Request
 ) -> RelationshipResponse:
     try:
-        return await service.accept_request(session, user.id, person_id)
+        result = await service.accept_request(session, user.id, person_id)
+        await deliver_friend_events(session, request)
+        return result
     except PersonNotFound, RequestNotFound:
         raise HTTPException(404, "No friend request from this person") from None
 

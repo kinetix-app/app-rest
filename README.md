@@ -1,5 +1,8 @@
 # Kinetix backend
 
+The account-owned [notification inbox](docs/notification-inbox.md) stores social
+events independently of push permissions and delivery.
+
 Nutrition goal previews now use a deterministic Mifflin–St Jeor estimate before
 explicit goal acceptance. See [recommendation policy and scientific sources](docs/nutrition-recommendations.md).
 

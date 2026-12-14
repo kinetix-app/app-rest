@@ -107,7 +107,21 @@ class FcmV1Sender:
             response = await self._client.post(
                 url,
                 headers={"Authorization": f"Bearer {access_token}"},
-                json=body,
+                json={
+                    "message": {
+                        "token": push_token,
+                        "data": {**message.data, "title": message.title, "body": message.body},
+                        "android": {"priority": "HIGH"},
+                    }
+                }
+                if message.data.get("kind")
+                in (
+                    "friend_request",
+                    "friend_accepted",
+                    "post_like",
+                    "post_comment",
+                )
+                else body,
             )
             if 200 <= response.status_code < 300:
                 return "delivered"
