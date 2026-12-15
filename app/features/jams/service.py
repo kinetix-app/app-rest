@@ -9,6 +9,7 @@ starts a workout by itself.
 import hashlib
 import secrets
 from datetime import UTC, datetime, timedelta
+from uuid import UUID
 
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -392,6 +393,17 @@ async def get_workout(session: AsyncSession, user_id: int, jam_id: int) -> Worko
         else:
             skipped.append(slot.name)
     return WorkoutTemplate(title=row.title, exercises=exercises, skipped_exercises=skipped)
+
+
+async def draft_jam_id(session: AsyncSession, user_id: int, client_session_id: UUID) -> int | None:
+    """The Jam a user's draft belongs to, for live updates."""
+    value = await session.scalar(
+        sa.select(session_draft.c.snapshot["jam_id"].as_integer()).where(
+            session_draft.c.user_id == user_id,
+            session_draft.c.client_session_id == client_session_id,
+        )
+    )
+    return int(value) if value is not None else None
 
 
 async def is_participant(session: AsyncSession, user_id: int, jam_id: int) -> bool:

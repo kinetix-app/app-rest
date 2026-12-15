@@ -1,3 +1,6 @@
+import asyncio
+import json
+from base64 import b64encode
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -88,6 +91,7 @@ async def jams_api(integration_url):
                         .returning(exercise.c.id)
                     )
                 yield SimpleNamespace(
+                    app=app,
                     client=client,
                     sessions=sessions,
                     catalogue=catalogue,
@@ -435,3 +439,169 @@ async def test_a_jam_workout_can_be_shared_as_done_together(jams_api):
     )
     assert plain.status_code == 201
     assert plain.json()["workout"]["jam"] is None
+
+
+class LiveSocket:
+    """Minimal ASGI WebSocket client: httpx's test transport only speaks HTTP."""
+
+    def __init__(self, app, path):
+        self.app, self.path = app, path
+        self.inbox: asyncio.Queue = asyncio.Queue()
+        self.outbox: asyncio.Queue = asyncio.Queue()
+
+    async def __aenter__(self):
+        scope = {
+            "type": "websocket",
+            "asgi": {"version": "3.0"},
+            "scheme": "ws",
+            "path": self.path,
+            "raw_path": self.path.encode(),
+            "root_path": "",
+            "query_string": b"",
+            "headers": [(b"host", b"test")],
+            "subprotocols": [],
+            "client": ("test", 1),
+            "server": ("test", 80),
+        }
+        await self.inbox.put({"type": "websocket.connect"})
+        self.task = asyncio.create_task(self.app(scope, self.inbox.get, self.outbox.put))
+        assert (await self.raw())["type"] == "websocket.accept"
+        return self
+
+    async def __aexit__(self, *_):
+        await self.inbox.put({"type": "websocket.disconnect", "code": 1000})
+        await asyncio.wait_for(self.task, 5)
+
+    async def raw(self):
+        getter = asyncio.ensure_future(self.outbox.get())
+        done, _ = await asyncio.wait(
+            {getter, self.task}, timeout=5, return_when=asyncio.FIRST_COMPLETED
+        )
+        if getter in done:
+            return getter.result()
+        getter.cancel()
+        if self.task in done:
+            self.task.result()
+        raise TimeoutError
+
+    async def send(self, data):
+        await self.inbox.put({"type": "websocket.receive", "text": json.dumps(data)})
+
+    async def receive(self):
+        message = await self.raw()
+        assert message["type"] == "websocket.send", message
+        return json.loads(message["text"])
+
+    async def auth(self, name):
+        token = b64encode(f"{name}:password".encode()).decode()
+        await self.send({"type": "auth", "authorization": f"Basic {token}"})
+
+
+async def test_participants_get_each_saved_set_live_over_the_jam_socket(jams_api):
+    """Kinetix-038: B sees A's recorded values without refreshing."""
+    api = jams_api
+    await befriend(api, api.alice, api.alice_id, api.bob, api.bob_id)
+    _, created = await created_jam(api)
+    jam_id, token = created["jam"]["id"], created["link"]["token"]
+    await api.client.post(f"{INVITATIONS}/{token}/join", auth=api.bob)
+    live = f"{JAMS}/{jam_id}/live"
+
+    # Credentials are required and only participants are let in.
+    async with LiveSocket(api.app, live) as socket:
+        await socket.send({"type": "auth", "authorization": "Basic bm9wZTpub3Bl"})
+        assert (await socket.raw()) == {"type": "websocket.close", "code": 4401, "reason": ""}
+    async with LiveSocket(api.app, live) as socket:
+        await socket.send({"type": "hello"})
+        assert (await socket.raw())["code"] == 4401
+    async with LiveSocket(api.app, live) as socket:
+        await socket.auth("carol")
+        assert (await socket.raw())["code"] == 4404
+
+    async with LiveSocket(api.app, live) as socket:
+        await socket.auth("alice")
+        snapshot = await socket.receive()
+        assert snapshot["type"] == "snapshot"
+        assert snapshot["jam"]["id"] == jam_id
+        assert [item["status"] for item in snapshot["progress"]["participants"]] == [
+            "joined",
+            "joined",
+        ]
+        await socket.send({"type": "ping"})
+        assert await socket.receive() == {"type": "pong"}
+
+        # Bob confirms a set: Alice gets his persisted values, attributed to him.
+        key = uuid4()
+        path = f"/api/v1/session-drafts/{key}"
+        body = draft(api, jam_id)
+        body["exercises"][0]["sets"][0].update(reps=10, weight={"value": "40", "unit": "kg"})
+        assert (await api.client.put(path, auth=api.bob, json=body)).status_code == 200
+        update = await socket.receive()
+        assert update["type"] == "participant"
+        assert (update["jam_id"], update["participant_id"]) == (jam_id, api.bob_id)
+        assert update["client_session_id"] == str(key)
+        assert update["participant"]["person"]["id"] == api.bob_id
+        assert update["participant"]["status"] == "training"
+        assert update["participant"]["exercises"][0]["sets"] == [
+            {
+                "set_number": 1,
+                "reps": 10,
+                "weight_kg": "40.00",
+                "duration_seconds": None,
+                "distance_km": None,
+            }
+        ]
+
+        # A second set arrives with the actual values too, not only a status.
+        body["exercises"][0]["sets"].append(
+            {
+                "client_id": str(uuid4()),
+                "reps": 9,
+                "weight": {"value": "42.5", "unit": "kg"},
+                "completed": True,
+            }
+        )
+        await api.client.put(path, auth=api.bob, json=body)
+        sets = (await socket.receive())["participant"]["exercises"][0]["sets"]
+        assert [(value["reps"], value["weight_kg"]) for value in sets] == [
+            (10, "40.00"),
+            (9, "42.50"),
+        ]
+
+        # Alice's own solo workout is not part of the Jam and sends nothing.
+        await api.client.put(
+            f"/api/v1/session-drafts/{uuid4()}", auth=api.alice, json=draft(api, None)
+        )
+        finished = await api.client.post(
+            path + "/finish", auth=api.bob, json={"ended_at": "2026-12-03T10:30:00Z"}
+        )
+        update = await socket.receive()
+        assert update["participant_id"] == api.bob_id
+        assert update["session_id"] == finished.json()["id"]
+        assert update["participant"]["status"] == "finished"
+
+        await api.client.post(f"{JAMS}/{jam_id}/end", auth=api.alice)
+        ended = await socket.receive()
+        assert ended["type"] == "jam"
+        assert ended["jam"]["is_open"] is False
+    assert api.app.state.jam_hub.subscriber_count(jam_id) == 0
+
+
+async def test_a_reconnecting_participant_reloads_the_persisted_jam(jams_api):
+    """Changes made while a socket was closed show up in the next snapshot."""
+    api = jams_api
+    await befriend(api, api.alice, api.alice_id, api.bob, api.bob_id)
+    _, created = await created_jam(api)
+    jam_id, token = created["jam"]["id"], created["link"]["token"]
+    live = f"{JAMS}/{jam_id}/live"
+    async with LiveSocket(api.app, live) as socket:
+        await socket.auth("alice")
+        assert len((await socket.receive())["progress"]["participants"]) == 1
+    # Bob joins and trains while Alice is disconnected.
+    await api.client.post(f"{INVITATIONS}/{token}/join", auth=api.bob)
+    await api.client.put(f"/api/v1/session-drafts/{uuid4()}", auth=api.bob, json=draft(api, jam_id))
+    async with LiveSocket(api.app, live) as socket:
+        await socket.auth("alice")
+        snapshot = await socket.receive()
+    bob = snapshot["progress"]["participants"][1]
+    assert (bob["person"]["id"], bob["status"]) == (api.bob_id, "training")
+    assert bob["exercises"][0]["sets"][0]["reps"] == 8

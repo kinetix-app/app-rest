@@ -2,11 +2,11 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Path
+from fastapi import APIRouter, HTTPException, Path, Request, WebSocket
 
 from app.core.auth.dependencies import CurrentUser
 from app.db.session import DatabaseSession
-from app.features.jams import service
+from app.features.jams import service, socket
 from app.features.jams.errors import (
     JamActionForbidden,
     JamClosed,
@@ -16,6 +16,7 @@ from app.features.jams.errors import (
     JamRoutineUnavailable,
     JamWorkoutUnavailable,
 )
+from app.features.jams.live import JamEvent, publish
 from app.features.jams.schemas import (
     JamCreate,
     JamCreated,
@@ -29,6 +30,9 @@ from app.features.posts.schemas import WorkoutTemplate
 
 router = APIRouter(prefix="/jams", tags=["jams"])
 invitation_router = APIRouter(prefix="/jam-invitations", tags=["jams"])
+# The socket authenticates its first message itself, so it is mounted without the HTTP-only
+# security dependency the other API routes share.
+live_router = APIRouter(prefix="/jams", tags=["jams"])
 JamId = Annotated[int, Path(gt=0, le=2**63 - 1)]
 Token = Annotated[str, Path(min_length=1, max_length=128)]
 
@@ -102,13 +106,23 @@ async def post_link(jam_id: JamId, user: CurrentUser, session: DatabaseSession) 
 
 
 @router.post("/{jam_id}/end", responses=CREATOR_ACTION)
-async def post_end(jam_id: JamId, user: CurrentUser, session: DatabaseSession) -> JamDetail:
+async def post_end(
+    jam_id: JamId, request: Request, user: CurrentUser, session: DatabaseSession
+) -> JamDetail:
     try:
-        return await service.end_jam(session, user.id, jam_id)
+        result = await service.end_jam(session, user.id, jam_id)
     except JamNotFound:
         raise HTTPException(404, JAM_NOT_FOUND) from None
     except JamActionForbidden:
         raise HTTPException(403, CREATOR_ONLY) from None
+    publish(request, JamEvent(jam_id=jam_id, kind="jam"))
+    return result
+
+
+@live_router.websocket("/{jam_id}/live")
+async def jam_live(websocket: WebSocket, jam_id: JamId) -> None:
+    """Live Jam updates for participants; see app/features/jams/socket.py for the protocol."""
+    await socket.serve(websocket, jam_id)
 
 
 @router.get(
@@ -147,13 +161,17 @@ async def get_invitation(
 
 
 @invitation_router.post("/{token}/join", responses=LINK_ERRORS)
-async def post_join(token: Token, user: CurrentUser, session: DatabaseSession) -> JamDetail:
+async def post_join(
+    token: Token, request: Request, user: CurrentUser, session: DatabaseSession
+) -> JamDetail:
     """Join the link's Jam. This never publishes a post or starts a workout."""
     try:
-        return await service.join_jam(session, user.id, token)
+        result = await service.join_jam(session, user.id, token)
     except JamLinkNotFound:
         raise HTTPException(404, LINK_NOT_FOUND) from None
     except JamClosed:
         raise HTTPException(410, JAM_CLOSED) from None
     except JamNotFriends:
         raise HTTPException(403, FRIENDS_ONLY) from None
+    publish(request, JamEvent(jam_id=result.id, kind="jam"))
+    return result
