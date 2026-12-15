@@ -14,6 +14,7 @@ from app.features.posts.errors import (
     CommentNotFound,
     EmptyPost,
     InvalidPostTarget,
+    JamMismatch,
     LeagueResultAlreadyShared,
     LeagueResultUnavailable,
     LeagueUnavailable,
@@ -85,6 +86,7 @@ async def post_post(
     text: Annotated[str, Form(max_length=MAX_POST_DESCRIPTION, deprecated=True)] = "",
     visibility: Annotated[Literal["PUBLIC", "FRIENDS", "PRIVATE", "LEAGUE"], Form()] = "PUBLIC",
     files: Annotated[list[UploadFile] | None, File()] = None,
+    jam_id: Annotated[int | None, Form(gt=0, le=2**63 - 1)] = None,
 ) -> PostResponse:
     uploads = files or []
     try:
@@ -107,12 +109,15 @@ async def post_post(
             post_type=PostType(post_type) if post_type is not None else None,
             visibility=PostVisibility(visibility),
             images=images,
+            jam_id=jam_id,
             max_image_bytes=max_bytes,
         )
     except EmptyPost:
         raise HTTPException(422, "Add a caption, description, photo or workout") from None
     except WorkoutUnavailable:
         raise HTTPException(422, "Share one of your completed workouts") from None
+    except JamMismatch:
+        raise HTTPException(422, "This workout was not done in that Jam") from None
     except WorkoutAlreadyShared:
         raise HTTPException(409, "This workout has already been shared") from None
     except LeagueUnavailable:
