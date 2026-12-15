@@ -229,9 +229,8 @@ async def test_only_the_creators_friends_join_while_the_jam_is_open(jams_api):
     assert (await api.client.get(f"{JAMS}/{jam_id}/workout", auth=api.carol)).status_code == 404
 
     await api.client.post(path + "/join", auth=api.bob)
-    # Only the creator shares more links or ends the Jam.
+    # Only the creator shares more links; ending is open to every participant (Kinetix-043).
     assert (await api.client.post(f"{JAMS}/{jam_id}/links", auth=api.bob)).status_code == 403
-    assert (await api.client.post(f"{JAMS}/{jam_id}/end", auth=api.bob)).status_code == 403
     second = await api.client.post(f"{JAMS}/{jam_id}/links", auth=api.alice)
     assert second.status_code == 201 and second.json()["token"] != token
 
@@ -605,3 +604,74 @@ async def test_a_reconnecting_participant_reloads_the_persisted_jam(jams_api):
     bob = snapshot["progress"]["participants"][1]
     assert (bob["person"]["id"], bob["status"]) == (api.bob_id, "training")
     assert bob["exercises"][0]["sets"][0]["reps"] == 8
+
+
+async def test_any_participant_ends_the_jam_for_everyone(jams_api):
+    """Kinetix-043: B, who did not create the Jam, ends it while A is still training."""
+    api = jams_api
+    await befriend(api, api.alice, api.alice_id, api.bob, api.bob_id)
+    await befriend(api, api.alice, api.alice_id, api.carol, api.carol_id)
+    _, created = await created_jam(api)
+    jam_id, token = created["jam"]["id"], created["link"]["token"]
+    await api.client.post(f"{INVITATIONS}/{token}/join", auth=api.bob)
+    end = f"{JAMS}/{jam_id}/end"
+
+    # Alice is mid-workout with one confirmed set.
+    path = f"/api/v1/session-drafts/{uuid4()}"
+    body = draft(api, jam_id)
+    assert (await api.client.put(path, auth=api.alice, json=body)).status_code == 200
+
+    # Carol is a friend but not a participant: she cannot end it.
+    assert (await api.client.post(end, auth=api.carol)).status_code == 404
+
+    async with LiveSocket(api.app, f"{JAMS}/{jam_id}/live") as socket:
+        await socket.auth("alice")
+        assert (await socket.receive())["jam"]["is_open"] is True
+        ended = await api.client.post(end, auth=api.bob)
+        assert ended.status_code == 200, ended.text
+        assert ended.json()["is_open"] is False
+        assert ended.json()["ended_by"]["id"] == api.bob_id
+        # Alice is told live that the Jam ended, and by whom.
+        pushed = await socket.receive()
+        assert pushed["type"] == "jam"
+        assert pushed["jam"]["is_open"] is False
+        assert pushed["jam"]["ended_by"]["display_name"] == "Bob"
+
+    # Ending again changes nothing: the first end is kept.
+    again = await api.client.post(end, auth=api.alice)
+    assert again.status_code == 200
+    assert again.json()["ended_by"]["id"] == api.bob_id
+    assert again.json()["ended_at"] == ended.json()["ended_at"]
+
+    # Nobody joins or starts the workout any more.
+    assert (await api.client.post(f"{INVITATIONS}/{token}/join", auth=api.carol)).status_code == 410
+    assert (await api.client.get(f"{JAMS}/{jam_id}/workout", auth=api.bob)).status_code == 410
+    fresh = await api.client.put(
+        f"/api/v1/session-drafts/{uuid4()}", auth=api.bob, json=draft(api, jam_id)
+    )
+    assert fresh.status_code == 422
+
+    # DEC-06 (provisional): Alice keeps her unfinished workout, adds a set and finishes it.
+    progress = (await api.client.get(f"{JAMS}/{jam_id}/progress", auth=api.bob)).json()
+    statuses = {item["person"]["id"]: item["status"] for item in progress["participants"]}
+    assert statuses == {api.alice_id: "training", api.bob_id: "joined"}
+    body["exercises"][0]["sets"].append(
+        {
+            "client_id": str(uuid4()),
+            "reps": 6,
+            "weight": {"value": "70", "unit": "kg"},
+            "completed": True,
+        }
+    )
+    assert (await api.client.put(path, auth=api.alice, json=body)).status_code == 200
+    finished = await api.client.post(
+        path + "/finish", auth=api.alice, json={"ended_at": "2026-12-03T10:30:00Z"}
+    )
+    assert finished.status_code in (200, 201), finished.text
+    detail = (await api.client.get(f"{JAMS}/{jam_id}", auth=api.alice)).json()
+    assert detail["my_session_id"] == finished.json()["id"]
+    # Nothing was generated for Bob, who never trained.
+    progress = (await api.client.get(f"{JAMS}/{jam_id}/progress", auth=api.alice)).json()
+    bob = next(item for item in progress["participants"] if item["person"]["id"] == api.bob_id)
+    assert (bob["status"], bob["exercises"]) == ("joined", [])
+    assert (await api.client.get("/api/v1/sessions", auth=api.bob)).json()["items"] == []

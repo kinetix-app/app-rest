@@ -133,7 +133,10 @@ async def _summaries(session: AsyncSession, user_id: int, rows) -> list[JamSumma
             )
         ).all()
     )
-    people = await _people(session, {row.creator_id for row in rows})
+    people = await _people(
+        session,
+        {row.creator_id for row in rows} | {row.ended_by for row in rows if row.ended_by},
+    )
     now = datetime.now(UTC)
     return [
         JamSummary(
@@ -143,6 +146,7 @@ async def _summaries(session: AsyncSession, user_id: int, rows) -> list[JamSumma
             created_at=row.created_at,
             expires_at=row.expires_at,
             ended_at=row.ended_at,
+            ended_by=people.get(row.ended_by) if row.ended_by else None,
             is_open=_is_open(row, now),
             is_creator=row.creator_id == user_id,
             participant_count=counts.get(row.id, 0),
@@ -253,16 +257,23 @@ async def create_link(session: AsyncSession, user_id: int, jam_id: int) -> JamLi
 
 
 async def end_jam(session: AsyncSession, user_id: int, jam_id: int) -> JamDetail:
-    """Close the Jam early; its links stop working. Ending again keeps the first end time."""
+    """End the Jam for everyone (Kinetix-043): any participant may, not only the creator.
+
+    Its links stop working and nobody can start its workout any more. Ending an ended or
+    expired Jam changes nothing, so the first end time and who ended it are kept.
+
+    Unfinished workouts (DEC-06, provisional): a participant who is still training keeps
+    their draft and can finish it; it stays in their history and linked to the Jam. Nothing
+    is generated or completed on anyone's behalf.
+    """
     try:
         row = await _jam_row(session, jam_id, lock="update")
         if row is None or await _membership(session, user_id, jam_id) is None:
             raise JamNotFound
-        if row.creator_id != user_id:
-            raise JamActionForbidden
-        if row.ended_at is None:
+        now = datetime.now(UTC)
+        if _is_open(row, now):
             await session.execute(
-                jam.update().where(jam.c.id == jam_id).values(ended_at=datetime.now(UTC))
+                jam.update().where(jam.c.id == jam_id).values(ended_at=now, ended_by=user_id)
             )
             row = await _jam_row(session, jam_id)
         result = await _detail(session, user_id, row)
@@ -408,6 +419,17 @@ async def draft_jam_id(session: AsyncSession, user_id: int, client_session_id: U
 
 async def is_participant(session: AsyncSession, user_id: int, jam_id: int) -> bool:
     return await _membership(session, user_id, jam_id) is not None
+
+
+async def can_start_workout(session: AsyncSession, user_id: int, jam_id: int) -> bool:
+    """A new Jam workout needs a participant and an open Jam; drafts already started
+    keep syncing and can be finished after the Jam ends (DEC-06, provisional)."""
+    row = await _jam_row(session, jam_id)
+    return (
+        row is not None
+        and _is_open(row, datetime.now(UTC))
+        and await is_participant(session, user_id, jam_id)
+    )
 
 
 async def record_workout(

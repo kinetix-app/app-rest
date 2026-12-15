@@ -37,6 +37,8 @@ class JamSummary(BaseModel):
     created_at: datetime
     expires_at: datetime
     ended_at: datetime | None
+    # The participant who ended the Jam for everyone (Kinetix-043); null if open or expired.
+    ended_by: JamPerson | None
     # Joining, sharing links and starting the workout require an open Jam.
     is_open: bool
     is_creator: bool
