@@ -47,9 +47,7 @@ def upgrade() -> None:
         ),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_push_device")),
         sa.UniqueConstraint("push_token", name=op.f("uq_push_device_push_token")),
-        sa.UniqueConstraint(
-            "user_id", "installation_id", name=op.f("uq_push_device_user_id_installation_id")
-        ),
+        sa.UniqueConstraint("user_id", "installation_id", name=op.f("uq_push_device_user_id")),
     )
     op.create_index(op.f("ix_push_device_user_id"), "push_device", ["user_id"])
 
