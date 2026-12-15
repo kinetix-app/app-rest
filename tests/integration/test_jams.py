@@ -847,3 +847,63 @@ async def test_each_participant_keeps_their_jam_workout_in_their_own_history(jam
     solo = (await api.client.get(f"/api/v1/sessions/{solo_session}", auth=api.bob)).json()
     assert set(solo) == set(kept.json())
     assert {item["id"] for item in await history(api, api.bob)} == {bob_session, solo_session}
+
+
+def results_draft(api, jam_id, kg, reps):
+    body = draft(api, jam_id)
+    body["exercises"][0]["sets"][0].update(reps=reps, weight={"value": str(kg), "unit": "kg"})
+    return body
+
+
+async def test_each_participant_records_their_own_results(jams_api):
+    """Kinetix-037: A records 40 kg x 10 and B records 30 kg x 12 in the same Jam."""
+    api = jams_api
+    await befriend(api, api.alice, api.alice_id, api.bob, api.bob_id)
+    _, created = await created_jam(api)
+    jam_id, token = created["jam"]["id"], created["link"]["token"]
+    await api.client.post(f"{INVITATIONS}/{token}/join", auth=api.bob)
+    progress = f"{JAMS}/{jam_id}/progress"
+
+    def results(body):
+        return {
+            item["person"]["id"]: [
+                (value["weight_kg"], value["reps"])
+                for entry in item["exercises"]
+                for value in entry["sets"]
+            ]
+            for item in body["participants"]
+        }
+
+    # Both save through the ordinary draft operations, even with the same client ID:
+    # drafts belong to the authenticated user, so B cannot write into A's workout.
+    path = f"/api/v1/session-drafts/{uuid4()}"
+    saved = await api.client.put(path, auth=api.alice, json=results_draft(api, jam_id, 40, 10))
+    assert saved.status_code == 200, saved.text
+    saved = await api.client.put(path, auth=api.bob, json=results_draft(api, jam_id, 30, 12))
+    assert saved.status_code == 200, saved.text
+    expected = {api.alice_id: [("40.00", 10)], api.bob_id: [("30.00", 12)]}
+    for viewer in (api.alice, api.bob):
+        assert results((await api.client.get(progress, auth=viewer)).json()) == expected
+
+    finished = {}
+    for name, auth in (("alice", api.alice), ("bob", api.bob)):
+        response = await api.client.post(
+            path + "/finish", auth=auth, json={"ended_at": "2026-12-03T10:30:00Z"}
+        )
+        assert response.status_code in (200, 201), response.text
+        finished[name] = response.json()["id"]
+    assert finished["alice"] != finished["bob"]
+    assert results((await api.client.get(progress, auth=api.bob)).json()) == expected
+
+    # Each history keeps only the owner's own performance; nothing is copied to the other.
+    for name, auth, (kg, reps) in (
+        ("alice", api.alice, ("40.00", 10)),
+        ("bob", api.bob, ("30.00", 12)),
+    ):
+        items = (await api.client.get("/api/v1/sessions", auth=auth)).json()["items"]
+        assert [item["id"] for item in items] == [finished[name]]
+        workout = (await api.client.get(f"/api/v1/sessions/{finished[name]}", auth=auth)).json()
+        recorded = workout["exercises"][0]["sets"]
+        assert len(recorded) == 1
+        assert recorded[0]["reps"] == reps
+        assert recorded[0]["weight"] == {"value": kg, "unit": "kg"}
