@@ -1,3 +1,6 @@
+import asyncio
+import json
+from base64 import b64encode
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -88,6 +91,7 @@ async def jams_api(integration_url):
                         .returning(exercise.c.id)
                     )
                 yield SimpleNamespace(
+                    app=app,
                     client=client,
                     sessions=sessions,
                     catalogue=catalogue,
@@ -225,9 +229,8 @@ async def test_only_the_creators_friends_join_while_the_jam_is_open(jams_api):
     assert (await api.client.get(f"{JAMS}/{jam_id}/workout", auth=api.carol)).status_code == 404
 
     await api.client.post(path + "/join", auth=api.bob)
-    # Only the creator shares more links or ends the Jam.
+    # Only the creator shares more links; ending is open to every participant (Kinetix-043).
     assert (await api.client.post(f"{JAMS}/{jam_id}/links", auth=api.bob)).status_code == 403
-    assert (await api.client.post(f"{JAMS}/{jam_id}/end", auth=api.bob)).status_code == 403
     second = await api.client.post(f"{JAMS}/{jam_id}/links", auth=api.alice)
     assert second.status_code == 201 and second.json()["token"] != token
 
@@ -419,11 +422,29 @@ async def test_a_jam_workout_can_be_shared_as_done_together(jams_api):
         "/api/v1/posts", auth=api.bob, data={"caption": "Hi", "jam_id": str(jam_id)}
     )
     assert free.status_code == 422
+    # Kinetix-041: a collaborative Jam post can only be public.
+    for visibility in ("FRIENDS", "PRIVATE", "LEAGUE"):
+        hidden = await api.client.post(
+            "/api/v1/posts",
+            auth=api.bob,
+            data={
+                "training_session_id": str(session_id),
+                "jam_id": str(jam_id),
+                "visibility": visibility,
+            },
+        )
+        assert hidden.status_code == 422, visibility
+        assert hidden.json()["detail"] == "Jam posts are always public"
     shared = await api.client.post(
         "/api/v1/posts",
         auth=api.bob,
-        data={"training_session_id": str(session_id), "jam_id": str(jam_id)},
+        data={
+            "training_session_id": str(session_id),
+            "jam_id": str(jam_id),
+            "visibility": "PUBLIC",
+        },
     )
+    assert shared.json()["visibility"] == "PUBLIC"
     assert shared.status_code == 201, shared.text
     seen = (await api.client.get(f"/api/v1/posts/{shared.json()['id']}", auth=api.alice)).json()
     assert seen["workout"]["jam"]["partners"][0]["id"] == api.alice_id
@@ -435,6 +456,334 @@ async def test_a_jam_workout_can_be_shared_as_done_together(jams_api):
     )
     assert plain.status_code == 201
     assert plain.json()["workout"]["jam"] is None
+
+
+class LiveSocket:
+    """Minimal ASGI WebSocket client: httpx's test transport only speaks HTTP."""
+
+    def __init__(self, app, path):
+        self.app, self.path = app, path
+        self.inbox: asyncio.Queue = asyncio.Queue()
+        self.outbox: asyncio.Queue = asyncio.Queue()
+
+    async def __aenter__(self):
+        scope = {
+            "type": "websocket",
+            "asgi": {"version": "3.0"},
+            "scheme": "ws",
+            "path": self.path,
+            "raw_path": self.path.encode(),
+            "root_path": "",
+            "query_string": b"",
+            "headers": [(b"host", b"test")],
+            "subprotocols": [],
+            "client": ("test", 1),
+            "server": ("test", 80),
+        }
+        await self.inbox.put({"type": "websocket.connect"})
+        self.task = asyncio.create_task(self.app(scope, self.inbox.get, self.outbox.put))
+        assert (await self.raw())["type"] == "websocket.accept"
+        return self
+
+    async def __aexit__(self, *_):
+        await self.inbox.put({"type": "websocket.disconnect", "code": 1000})
+        await asyncio.wait_for(self.task, 5)
+
+    async def raw(self):
+        getter = asyncio.ensure_future(self.outbox.get())
+        done, _ = await asyncio.wait(
+            {getter, self.task}, timeout=5, return_when=asyncio.FIRST_COMPLETED
+        )
+        if getter in done:
+            return getter.result()
+        getter.cancel()
+        if self.task in done:
+            self.task.result()
+        raise TimeoutError
+
+    async def send(self, data):
+        await self.inbox.put({"type": "websocket.receive", "text": json.dumps(data)})
+
+    async def receive(self):
+        message = await self.raw()
+        assert message["type"] == "websocket.send", message
+        return json.loads(message["text"])
+
+    async def auth(self, name):
+        token = b64encode(f"{name}:password".encode()).decode()
+        await self.send({"type": "auth", "authorization": f"Basic {token}"})
+
+
+async def test_participants_get_each_saved_set_live_over_the_jam_socket(jams_api):
+    """Kinetix-038: B sees A's recorded values without refreshing."""
+    api = jams_api
+    await befriend(api, api.alice, api.alice_id, api.bob, api.bob_id)
+    _, created = await created_jam(api)
+    jam_id, token = created["jam"]["id"], created["link"]["token"]
+    await api.client.post(f"{INVITATIONS}/{token}/join", auth=api.bob)
+    live = f"{JAMS}/{jam_id}/live"
+
+    # Credentials are required and only participants are let in.
+    async with LiveSocket(api.app, live) as socket:
+        await socket.send({"type": "auth", "authorization": "Basic bm9wZTpub3Bl"})
+        assert (await socket.raw()) == {"type": "websocket.close", "code": 4401, "reason": ""}
+    async with LiveSocket(api.app, live) as socket:
+        await socket.send({"type": "hello"})
+        assert (await socket.raw())["code"] == 4401
+    async with LiveSocket(api.app, live) as socket:
+        await socket.auth("carol")
+        assert (await socket.raw())["code"] == 4404
+
+    async with LiveSocket(api.app, live) as socket:
+        await socket.auth("alice")
+        snapshot = await socket.receive()
+        assert snapshot["type"] == "snapshot"
+        assert snapshot["jam"]["id"] == jam_id
+        assert [item["status"] for item in snapshot["progress"]["participants"]] == [
+            "joined",
+            "joined",
+        ]
+        await socket.send({"type": "ping"})
+        assert await socket.receive() == {"type": "pong"}
+
+        # Bob confirms a set: Alice gets his persisted values, attributed to him.
+        key = uuid4()
+        path = f"/api/v1/session-drafts/{key}"
+        body = draft(api, jam_id)
+        body["exercises"][0]["sets"][0].update(reps=10, weight={"value": "40", "unit": "kg"})
+        assert (await api.client.put(path, auth=api.bob, json=body)).status_code == 200
+        update = await socket.receive()
+        assert update["type"] == "participant"
+        assert (update["jam_id"], update["participant_id"]) == (jam_id, api.bob_id)
+        assert update["client_session_id"] == str(key)
+        assert update["participant"]["person"]["id"] == api.bob_id
+        assert update["participant"]["status"] == "training"
+        assert update["participant"]["exercises"][0]["sets"] == [
+            {
+                "set_number": 1,
+                "reps": 10,
+                "weight_kg": "40.00",
+                "duration_seconds": None,
+                "distance_km": None,
+            }
+        ]
+
+        # A second set arrives with the actual values too, not only a status.
+        body["exercises"][0]["sets"].append(
+            {
+                "client_id": str(uuid4()),
+                "reps": 9,
+                "weight": {"value": "42.5", "unit": "kg"},
+                "completed": True,
+            }
+        )
+        await api.client.put(path, auth=api.bob, json=body)
+        sets = (await socket.receive())["participant"]["exercises"][0]["sets"]
+        assert [(value["reps"], value["weight_kg"]) for value in sets] == [
+            (10, "40.00"),
+            (9, "42.50"),
+        ]
+
+        # Alice's own solo workout is not part of the Jam and sends nothing.
+        await api.client.put(
+            f"/api/v1/session-drafts/{uuid4()}", auth=api.alice, json=draft(api, None)
+        )
+        finished = await api.client.post(
+            path + "/finish", auth=api.bob, json={"ended_at": "2026-12-03T10:30:00Z"}
+        )
+        update = await socket.receive()
+        assert update["participant_id"] == api.bob_id
+        assert update["session_id"] == finished.json()["id"]
+        assert update["participant"]["status"] == "finished"
+
+        await api.client.post(f"{JAMS}/{jam_id}/end", auth=api.alice)
+        ended = await socket.receive()
+        assert ended["type"] == "jam"
+        assert ended["jam"]["is_open"] is False
+    assert api.app.state.jam_hub.subscriber_count(jam_id) == 0
+
+
+async def test_a_reconnecting_participant_reloads_the_persisted_jam(jams_api):
+    """Changes made while a socket was closed show up in the next snapshot."""
+    api = jams_api
+    await befriend(api, api.alice, api.alice_id, api.bob, api.bob_id)
+    _, created = await created_jam(api)
+    jam_id, token = created["jam"]["id"], created["link"]["token"]
+    live = f"{JAMS}/{jam_id}/live"
+    async with LiveSocket(api.app, live) as socket:
+        await socket.auth("alice")
+        assert len((await socket.receive())["progress"]["participants"]) == 1
+    # Bob joins and trains while Alice is disconnected.
+    await api.client.post(f"{INVITATIONS}/{token}/join", auth=api.bob)
+    await api.client.put(f"/api/v1/session-drafts/{uuid4()}", auth=api.bob, json=draft(api, jam_id))
+    async with LiveSocket(api.app, live) as socket:
+        await socket.auth("alice")
+        snapshot = await socket.receive()
+    bob = snapshot["progress"]["participants"][1]
+    assert (bob["person"]["id"], bob["status"]) == (api.bob_id, "training")
+    assert bob["exercises"][0]["sets"][0]["reps"] == 8
+
+
+async def test_any_participant_ends_the_jam_for_everyone(jams_api):
+    """Kinetix-043: B, who did not create the Jam, ends it while A is still training."""
+    api = jams_api
+    await befriend(api, api.alice, api.alice_id, api.bob, api.bob_id)
+    await befriend(api, api.alice, api.alice_id, api.carol, api.carol_id)
+    _, created = await created_jam(api)
+    jam_id, token = created["jam"]["id"], created["link"]["token"]
+    await api.client.post(f"{INVITATIONS}/{token}/join", auth=api.bob)
+    end = f"{JAMS}/{jam_id}/end"
+
+    # Alice is mid-workout with one confirmed set.
+    path = f"/api/v1/session-drafts/{uuid4()}"
+    body = draft(api, jam_id)
+    assert (await api.client.put(path, auth=api.alice, json=body)).status_code == 200
+
+    # Carol is a friend but not a participant: she cannot end it.
+    assert (await api.client.post(end, auth=api.carol)).status_code == 404
+
+    async with LiveSocket(api.app, f"{JAMS}/{jam_id}/live") as socket:
+        await socket.auth("alice")
+        assert (await socket.receive())["jam"]["is_open"] is True
+        ended = await api.client.post(end, auth=api.bob)
+        assert ended.status_code == 200, ended.text
+        assert ended.json()["is_open"] is False
+        assert ended.json()["ended_by"]["id"] == api.bob_id
+        # Alice is told live that the Jam ended, and by whom.
+        pushed = await socket.receive()
+        assert pushed["type"] == "jam"
+        assert pushed["jam"]["is_open"] is False
+        assert pushed["jam"]["ended_by"]["display_name"] == "Bob"
+
+    # Ending again changes nothing: the first end is kept.
+    again = await api.client.post(end, auth=api.alice)
+    assert again.status_code == 200
+    assert again.json()["ended_by"]["id"] == api.bob_id
+    assert again.json()["ended_at"] == ended.json()["ended_at"]
+
+    # Nobody joins or starts the workout any more.
+    assert (await api.client.post(f"{INVITATIONS}/{token}/join", auth=api.carol)).status_code == 410
+    assert (await api.client.get(f"{JAMS}/{jam_id}/workout", auth=api.bob)).status_code == 410
+    fresh = await api.client.put(
+        f"/api/v1/session-drafts/{uuid4()}", auth=api.bob, json=draft(api, jam_id)
+    )
+    assert fresh.status_code == 422
+
+    # DEC-06 (provisional): Alice keeps her unfinished workout, adds a set and finishes it.
+    progress = (await api.client.get(f"{JAMS}/{jam_id}/progress", auth=api.bob)).json()
+    statuses = {item["person"]["id"]: item["status"] for item in progress["participants"]}
+    assert statuses == {api.alice_id: "training", api.bob_id: "joined"}
+    body["exercises"][0]["sets"].append(
+        {
+            "client_id": str(uuid4()),
+            "reps": 6,
+            "weight": {"value": "70", "unit": "kg"},
+            "completed": True,
+        }
+    )
+    assert (await api.client.put(path, auth=api.alice, json=body)).status_code == 200
+    finished = await api.client.post(
+        path + "/finish", auth=api.alice, json={"ended_at": "2026-12-03T10:30:00Z"}
+    )
+    assert finished.status_code in (200, 201), finished.text
+    detail = (await api.client.get(f"{JAMS}/{jam_id}", auth=api.alice)).json()
+    assert detail["my_session_id"] == finished.json()["id"]
+    # Nothing was generated for Bob, who never trained.
+    progress = (await api.client.get(f"{JAMS}/{jam_id}/progress", auth=api.alice)).json()
+    bob = next(item for item in progress["participants"] if item["person"]["id"] == api.bob_id)
+    assert (bob["status"], bob["exercises"]) == ("joined", [])
+    assert (await api.client.get("/api/v1/sessions", auth=api.bob)).json()["items"] == []
+
+
+async def finish_in_jam(api, auth, jam_id, reps):
+    path = f"/api/v1/session-drafts/{uuid4()}"
+    body = draft(api, jam_id)
+    body["exercises"][0]["sets"][0]["reps"] = reps
+    assert (await api.client.put(path, auth=auth, json=body)).status_code == 200
+    finished = await api.client.post(
+        path + "/finish", auth=auth, json={"ended_at": "2026-12-03T10:30:00Z"}
+    )
+    assert finished.status_code in (200, 201), finished.text
+    return finished.json()["id"]
+
+
+async def test_the_jam_closes_by_itself_when_everyone_has_finished(jams_api):
+    api = jams_api
+    await befriend(api, api.alice, api.alice_id, api.bob, api.bob_id)
+    # Alone in a Jam, finishing does not close it: friends may still join.
+    _, solo = await created_jam(api)
+    await finish_in_jam(api, api.alice, solo["jam"]["id"], reps=5)
+    assert (await api.client.get(f"{JAMS}/{solo['jam']['id']}", auth=api.alice)).json()["is_open"]
+
+    _, created = await created_jam(api)
+    jam_id, token = created["jam"]["id"], created["link"]["token"]
+    await api.client.post(f"{INVITATIONS}/{token}/join", auth=api.bob)
+    await finish_in_jam(api, api.alice, jam_id, reps=10)
+    detail = (await api.client.get(f"{JAMS}/{jam_id}", auth=api.bob)).json()
+    assert (detail["is_open"], detail["end_reason"]) == (True, None)
+
+    async with LiveSocket(api.app, f"{JAMS}/{jam_id}/live") as socket:
+        await socket.auth("alice")
+        await socket.receive()
+        await finish_in_jam(api, api.bob, jam_id, reps=8)
+        # Bob's saved draft and his finish, then the Jam closing.
+        assert [(await socket.receive())["type"] for _ in range(2)] == [
+            "participant",
+            "participant",
+        ]
+        closed = await socket.receive()
+        assert closed["type"] == "jam"
+        assert closed["jam"]["is_open"] is False
+        assert closed["jam"]["end_reason"] == "everyone_finished"
+        assert closed["jam"]["ended_by"] is None
+    detail = (await api.client.get(f"{JAMS}/{jam_id}", auth=api.alice)).json()
+    assert (detail["is_open"], detail["end_reason"]) == (False, "everyone_finished")
+
+
+async def test_a_collaborative_post_shows_each_participants_own_workout(jams_api):
+    api = jams_api
+    await befriend(api, api.alice, api.alice_id, api.bob, api.bob_id)
+    await befriend(api, api.alice, api.alice_id, api.carol, api.carol_id)
+    _, created = await created_jam(api)
+    jam_id, token = created["jam"]["id"], created["link"]["token"]
+    for auth in (api.bob, api.carol):
+        await api.client.post(f"{INVITATIONS}/{token}/join", auth=auth)
+    alice_session = await finish_in_jam(api, api.alice, jam_id, reps=10)
+    bob_session = await finish_in_jam(api, api.bob, jam_id, reps=12)
+    # Carol joined but never trained: she is left out, nothing is made up for her.
+
+    shared = await api.client.post(
+        "/api/v1/posts",
+        auth=api.bob,
+        data={"training_session_id": str(bob_session), "jam_id": str(jam_id)},
+    )
+    assert shared.status_code == 201, shared.text
+    post_id = shared.json()["id"]
+    response = await api.client.get(
+        f"/api/v1/posts/{post_id}/collaborator-workouts", auth=api.carol
+    )
+    assert response.status_code == 200, response.text
+    items = response.json()["items"]
+    # The author's workout comes first.
+    assert [(item["person"]["id"], item["is_author"]) for item in items] == [
+        (api.bob_id, True),
+        (api.alice_id, False),
+    ]
+    assert [item["workout"]["session_id"] for item in items] == [bob_session, alice_session]
+    assert [item["workout"]["detailed_exercises"][0]["sets"][0]["reps"] for item in items] == [
+        12,
+        10,
+    ]
+
+    # Posts that do not show the workout was done together have no collaborators.
+    await api.client.delete(f"/api/v1/posts/{post_id}", auth=api.bob)
+    plain = await api.client.post(
+        "/api/v1/posts", auth=api.bob, data={"training_session_id": str(bob_session)}
+    )
+    missing = await api.client.get(
+        f"/api/v1/posts/{plain.json()['id']}/collaborator-workouts", auth=api.alice
+    )
+    assert missing.status_code == 404
 
 
 async def finish_workout(api, auth, jam_id, reps):

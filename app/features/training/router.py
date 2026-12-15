@@ -16,6 +16,8 @@ from app.features.accounts.errors import (
     PictureTooLarge,
     UnsupportedPicture,
 )
+from app.features.jams import service as jams
+from app.features.jams.live import JamEvent, publish
 from app.features.training import (
     creation,
     custom_exercises,
@@ -623,14 +625,41 @@ async def get_draft(user: CurrentUser, session: DatabaseSession) -> DraftRespons
     },
 )
 async def put_draft(
-    client_session_id: UUID, data: DraftSnapshot, user: CurrentUser, session: DatabaseSession
+    client_session_id: UUID,
+    data: DraftSnapshot,
+    request: Request,
+    user: CurrentUser,
+    session: DatabaseSession,
 ) -> DraftResponse:
     try:
-        return await drafts.save_draft(session, user.id, client_session_id, data)
+        result = await drafts.save_draft(session, user.id, client_session_id, data)
     except IdempotencyConflict:
         raise HTTPException(409, "Draft conflicts with an active or completed workout") from None
     except InvalidSelection:
         raise HTTPException(422, "Exercise or routine source selection is unavailable") from None
+    _publish_draft(request, data.jam_id, user.id, client_session_id)
+    return result
+
+
+def _publish_draft(
+    request: Request,
+    jam_id: int | None,
+    user_id: int,
+    client_session_id: UUID,
+    session_id: int | None = None,
+) -> None:
+    """Tell the Jam's live sockets that this participant's results changed (Kinetix-038)."""
+    if jam_id is not None:
+        publish(
+            request,
+            JamEvent(
+                jam_id=jam_id,
+                kind="participant",
+                user_id=user_id,
+                client_session_id=str(client_session_id),
+                session_id=session_id,
+            ),
+        )
 
 
 @router.delete(
@@ -639,13 +668,15 @@ async def put_draft(
     responses={409: {"description": "Completed workouts cannot be discarded"}},
 )
 async def delete_draft(
-    client_session_id: UUID, user: CurrentUser, session: DatabaseSession
+    client_session_id: UUID, request: Request, user: CurrentUser, session: DatabaseSession
 ) -> Response:
+    jam_id = await jams.draft_jam_id(session, user.id, client_session_id)
     try:
         await drafts.discard_draft(session, user.id, client_session_id)
-        return Response(status_code=204)
     except IdempotencyConflict:
         raise HTTPException(409, "Completed workouts cannot be discarded") from None
+    _publish_draft(request, jam_id, user.id, client_session_id)
+    return Response(status_code=204)
 
 
 @router.post(
@@ -659,12 +690,14 @@ async def delete_draft(
 async def finish_draft(
     client_session_id: UUID,
     data: DraftFinish,
+    request: Request,
     user: CurrentUser,
     session: DatabaseSession,
     weight_unit: WeightUnit = "kg",
 ) -> SessionResponse:
+    jam_id = await jams.draft_jam_id(session, user.id, client_session_id)
     try:
-        return await drafts.finish_draft(session, user.id, client_session_id, data, weight_unit)
+        result = await drafts.finish_draft(session, user.id, client_session_id, data, weight_unit)
     except IdempotencyConflict:
         raise HTTPException(
             409, "Workout already finished with a different time or routine update decision"
@@ -675,6 +708,11 @@ async def finish_draft(
         raise HTTPException(
             422, "Provide a valid finish time and available routine/exercise sources"
         ) from None
+    _publish_draft(request, jam_id, user.id, client_session_id, result.id)
+    if jam_id is not None and await jams.closed_by_finishing(session, jam_id):
+        # The last participant finishing closed the Jam; let every socket reload it.
+        publish(request, JamEvent(jam_id=jam_id, kind="jam"))
+    return result
 
 
 @router.get(
