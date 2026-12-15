@@ -784,3 +784,66 @@ async def test_a_collaborative_post_shows_each_participants_own_workout(jams_api
         f"/api/v1/posts/{plain.json()['id']}/collaborator-workouts", auth=api.alice
     )
     assert missing.status_code == 404
+
+
+async def finish_workout(api, auth, jam_id, reps):
+    """Finish a workout through the ordinary draft flow, optionally inside a Jam."""
+    body = draft(api, jam_id)
+    body["exercises"][0]["sets"][0]["reps"] = reps
+    if jam_id is None:
+        del body["jam_id"]
+    path = f"/api/v1/session-drafts/{uuid4()}"
+    saved = await api.client.put(path, auth=auth, json=body)
+    assert saved.status_code in (200, 201), saved.text
+    finished = await api.client.post(
+        path + "/finish", auth=auth, json={"ended_at": "2026-12-03T10:30:00Z"}
+    )
+    assert finished.status_code in (200, 201), finished.text
+    return finished.json()["id"]
+
+
+async def history(api, auth):
+    response = await api.client.get("/api/v1/sessions", auth=auth)
+    assert response.status_code == 200, response.text
+    return response.json()["items"]
+
+
+async def test_each_participant_keeps_their_jam_workout_in_their_own_history(jams_api):
+    """Kinetix-039: a Jam workout is the participant's ordinary workout record."""
+    api = jams_api
+    await befriend(api, api.alice, api.alice_id, api.bob, api.bob_id)
+    _, created = await created_jam(api)
+    jam_id, token = created["jam"]["id"], created["link"]["token"]
+    await api.client.post(f"{INVITATIONS}/{token}/join", auth=api.bob)
+
+    alice_session = await finish_workout(api, api.alice, jam_id, reps=10)
+    bob_session = await finish_workout(api, api.bob, jam_id, reps=8)
+
+    # Each history lists only the owner's own record, with their own sets.
+    alice_items = await history(api, api.alice)
+    bob_items = await history(api, api.bob)
+    assert [item["id"] for item in alice_items] == [alice_session]
+    assert [item["id"] for item in bob_items] == [bob_session]
+    assert alice_items[0]["total_reps"] == 10
+    assert bob_items[0]["total_reps"] == 8
+    other = await api.client.get(f"/api/v1/sessions/{alice_session}", auth=api.bob)
+    assert other.status_code == 404
+
+    # The Jam links those same records; it does not copy them.
+    detail = (await api.client.get(f"{JAMS}/{jam_id}", auth=api.bob)).json()
+    assert detail["my_session_id"] == bob_session
+
+    # Ending the Jam leaves both workouts in place.
+    ended = await api.client.post(f"{JAMS}/{jam_id}/end", auth=api.alice)
+    assert ended.status_code == 200, ended.text
+    assert [item["id"] for item in await history(api, api.alice)] == [alice_session]
+    kept = await api.client.get(f"/api/v1/sessions/{bob_session}", auth=api.bob)
+    assert kept.status_code == 200, kept.text
+    assert kept.json()["state"] == "completed"
+    assert kept.json()["exercises"][0]["sets"][0]["reps"] == 8
+
+    # A Jam workout has the same shape as a workout done alone, and both are listed.
+    solo_session = await finish_workout(api, api.bob, None, reps=5)
+    solo = (await api.client.get(f"/api/v1/sessions/{solo_session}", auth=api.bob)).json()
+    assert set(solo) == set(kept.json())
+    assert {item["id"] for item in await history(api, api.bob)} == {bob_session, solo_session}

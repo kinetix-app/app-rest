@@ -581,6 +581,8 @@ participate in that Jam (422 otherwise) and `jam_id` cannot change once saved (4
 Finishing the draft creates the participant's own completed workout and links their first
 one to the Jam, which then reports them as `finished`.
 
+**Workout history (Kinetix-039).** A Jam workout is the participant's ordinary completed workout: finishing the draft creates their own `training_session`, and the Jam only links it through `jam_participant.training_session_id`. It is listed by `GET /api/v1/sessions` and `GET /api/v1/sessions/{id}` like any other workout, only to its owner, and stays there after the Jam ends or expires.
+
 **Ending for everyone (Kinetix-043).** Ending is a separate action from finishing one's own workout. After the Jam ends nobody can join, open its workout or start a new Jam draft (422). Unfinished workouts follow a provisional DEC-06: a participant who was already training keeps their draft, can keep saving sets and finish it, and the workout stays in their history and linked to the Jam. Nothing is generated or completed for anyone. Revision `20261214_02` adds the nullable `jam.ended_by` and fills it with the creator for Jams ended before it.
 
 **Closing by itself.** When the last unfinished participant of a Jam with two or more people finishes, the Jam closes on its own (`ended_at` set, `ended_by` null) and connected sockets get a `jam` message. A Jam with only its creator stays open so friends can still join. Summaries expose `end_reason`: `ended_by_participant`, `everyone_finished`, `expired`, or null while open.
