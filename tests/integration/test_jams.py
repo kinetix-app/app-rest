@@ -675,3 +675,94 @@ async def test_any_participant_ends_the_jam_for_everyone(jams_api):
     bob = next(item for item in progress["participants"] if item["person"]["id"] == api.bob_id)
     assert (bob["status"], bob["exercises"]) == ("joined", [])
     assert (await api.client.get("/api/v1/sessions", auth=api.bob)).json()["items"] == []
+
+
+async def finish_in_jam(api, auth, jam_id, reps):
+    path = f"/api/v1/session-drafts/{uuid4()}"
+    body = draft(api, jam_id)
+    body["exercises"][0]["sets"][0]["reps"] = reps
+    assert (await api.client.put(path, auth=auth, json=body)).status_code == 200
+    finished = await api.client.post(
+        path + "/finish", auth=auth, json={"ended_at": "2026-12-03T10:30:00Z"}
+    )
+    assert finished.status_code in (200, 201), finished.text
+    return finished.json()["id"]
+
+
+async def test_the_jam_closes_by_itself_when_everyone_has_finished(jams_api):
+    api = jams_api
+    await befriend(api, api.alice, api.alice_id, api.bob, api.bob_id)
+    # Alone in a Jam, finishing does not close it: friends may still join.
+    _, solo = await created_jam(api)
+    await finish_in_jam(api, api.alice, solo["jam"]["id"], reps=5)
+    assert (await api.client.get(f"{JAMS}/{solo['jam']['id']}", auth=api.alice)).json()["is_open"]
+
+    _, created = await created_jam(api)
+    jam_id, token = created["jam"]["id"], created["link"]["token"]
+    await api.client.post(f"{INVITATIONS}/{token}/join", auth=api.bob)
+    await finish_in_jam(api, api.alice, jam_id, reps=10)
+    detail = (await api.client.get(f"{JAMS}/{jam_id}", auth=api.bob)).json()
+    assert (detail["is_open"], detail["end_reason"]) == (True, None)
+
+    async with LiveSocket(api.app, f"{JAMS}/{jam_id}/live") as socket:
+        await socket.auth("alice")
+        await socket.receive()
+        await finish_in_jam(api, api.bob, jam_id, reps=8)
+        # Bob's saved draft and his finish, then the Jam closing.
+        assert [(await socket.receive())["type"] for _ in range(2)] == [
+            "participant",
+            "participant",
+        ]
+        closed = await socket.receive()
+        assert closed["type"] == "jam"
+        assert closed["jam"]["is_open"] is False
+        assert closed["jam"]["end_reason"] == "everyone_finished"
+        assert closed["jam"]["ended_by"] is None
+    detail = (await api.client.get(f"{JAMS}/{jam_id}", auth=api.alice)).json()
+    assert (detail["is_open"], detail["end_reason"]) == (False, "everyone_finished")
+
+
+async def test_a_collaborative_post_shows_each_participants_own_workout(jams_api):
+    api = jams_api
+    await befriend(api, api.alice, api.alice_id, api.bob, api.bob_id)
+    await befriend(api, api.alice, api.alice_id, api.carol, api.carol_id)
+    _, created = await created_jam(api)
+    jam_id, token = created["jam"]["id"], created["link"]["token"]
+    for auth in (api.bob, api.carol):
+        await api.client.post(f"{INVITATIONS}/{token}/join", auth=auth)
+    alice_session = await finish_in_jam(api, api.alice, jam_id, reps=10)
+    bob_session = await finish_in_jam(api, api.bob, jam_id, reps=12)
+    # Carol joined but never trained: she is left out, nothing is made up for her.
+
+    shared = await api.client.post(
+        "/api/v1/posts",
+        auth=api.bob,
+        data={"training_session_id": str(bob_session), "jam_id": str(jam_id)},
+    )
+    assert shared.status_code == 201, shared.text
+    post_id = shared.json()["id"]
+    response = await api.client.get(
+        f"/api/v1/posts/{post_id}/collaborator-workouts", auth=api.carol
+    )
+    assert response.status_code == 200, response.text
+    items = response.json()["items"]
+    # The author's workout comes first.
+    assert [(item["person"]["id"], item["is_author"]) for item in items] == [
+        (api.bob_id, True),
+        (api.alice_id, False),
+    ]
+    assert [item["workout"]["session_id"] for item in items] == [bob_session, alice_session]
+    assert [item["workout"]["detailed_exercises"][0]["sets"][0]["reps"] for item in items] == [
+        12,
+        10,
+    ]
+
+    # Posts that do not show the workout was done together have no collaborators.
+    await api.client.delete(f"/api/v1/posts/{post_id}", auth=api.bob)
+    plain = await api.client.post(
+        "/api/v1/posts", auth=api.bob, data={"training_session_id": str(bob_session)}
+    )
+    missing = await api.client.get(
+        f"/api/v1/posts/{plain.json()['id']}/collaborator-workouts", auth=api.alice
+    )
+    assert missing.status_code == 404

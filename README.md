@@ -583,6 +583,10 @@ one to the Jam, which then reports them as `finished`.
 
 **Ending for everyone (Kinetix-043).** Ending is a separate action from finishing one's own workout. After the Jam ends nobody can join, open its workout or start a new Jam draft (422). Unfinished workouts follow a provisional DEC-06: a participant who was already training keeps their draft, can keep saving sets and finish it, and the workout stays in their history and linked to the Jam. Nothing is generated or completed for anyone. Revision `20261214_02` adds the nullable `jam.ended_by` and fills it with the creator for Jams ended before it.
 
+**Closing by itself.** When the last unfinished participant of a Jam with two or more people finishes, the Jam closes on its own (`ended_at` set, `ended_by` null) and connected sockets get a `jam` message. A Jam with only its creator stays open so friends can still join. Summaries expose `end_reason`: `ended_by_participant`, `everyone_finished`, `expired`, or null while open.
+
+**Collaborators' workouts.** `GET /api/v1/posts/{id}/collaborator-workouts` returns, for a visible post that names a Jam (`jam_id`), each participant's own completed workout: the author first, then the others in joining order, as `{person, is_author, workout}` with the full exercises and sets. Participants who never finished are left out, and other posts get 404. The app pages through them on the post's workout screen.
+
 **Live updates (Kinetix-038).** `WS /api/v1/jams/{id}/live` pushes participants' recorded results while they train, without polling or a manual refresh:
 
 1. Within 10 seconds of connecting, the client sends `{"type": "auth", "authorization": "<Authorization header value>"}` (Basic or Bearer, as for HTTP). Browsers cannot set WebSocket headers, and a first message keeps credentials out of URLs and logs.

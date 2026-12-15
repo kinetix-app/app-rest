@@ -709,6 +709,9 @@ async def finish_draft(
             422, "Provide a valid finish time and available routine/exercise sources"
         ) from None
     _publish_draft(request, jam_id, user.id, client_session_id, result.id)
+    if jam_id is not None and await jams.closed_by_finishing(session, jam_id):
+        # The last participant finishing closed the Jam; let every socket reload it.
+        publish(request, JamEvent(jam_id=jam_id, kind="jam"))
     return result
 
 

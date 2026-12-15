@@ -75,6 +75,13 @@ def _is_open(row, now: datetime) -> bool:
     return row.ended_at is None and row.expires_at > now
 
 
+def _end_reason(row, now: datetime) -> str | None:
+    if row.ended_at is not None:
+        # An end without a participant is the automatic close once everyone finished.
+        return "ended_by_participant" if row.ended_by is not None else "everyone_finished"
+    return "expired" if row.expires_at <= now else None
+
+
 async def _people(session: AsyncSession, ids: set[int]) -> dict[int, JamPerson]:
     rows = {
         row.user_id: row
@@ -147,6 +154,7 @@ async def _summaries(session: AsyncSession, user_id: int, rows) -> list[JamSumma
             expires_at=row.expires_at,
             ended_at=row.ended_at,
             ended_by=people.get(row.ended_by) if row.ended_by else None,
+            end_reason=_end_reason(row, now),
             is_open=_is_open(row, now),
             is_creator=row.creator_id == user_id,
             participant_count=counts.get(row.id, 0),
@@ -421,6 +429,12 @@ async def is_participant(session: AsyncSession, user_id: int, jam_id: int) -> bo
     return await _membership(session, user_id, jam_id) is not None
 
 
+async def closed_by_finishing(session: AsyncSession, jam_id: int) -> bool:
+    """Whether the Jam closed because everyone finished (see record_workout)."""
+    row = await _jam_row(session, jam_id)
+    return row is not None and _end_reason(row, datetime.now(UTC)) == "everyone_finished"
+
+
 async def can_start_workout(session: AsyncSession, user_id: int, jam_id: int) -> bool:
     """A new Jam workout needs a participant and an open Jam; drafts already started
     keep syncing and can be finished after the Jam ends (DEC-06, provisional)."""
@@ -434,9 +448,12 @@ async def can_start_workout(session: AsyncSession, user_id: int, jam_id: int) ->
 
 async def record_workout(
     session: AsyncSession, user_id: int, jam_id: int, training_session_id: int
-) -> None:
+) -> bool:
     """Link a participant's first completed workout to the Jam, inside the caller's
-    transaction. Later workouts leave the first link in place."""
+    transaction. Later workouts leave the first link in place.
+
+    When this was the last unfinished participant of a Jam with two or more people, the
+    Jam closes by itself: everyone has trained together. Returns whether that happened."""
     await session.execute(
         jam_participant.update()
         .where(
@@ -446,6 +463,22 @@ async def record_workout(
         )
         .values(training_session_id=training_session_id)
     )
+    row = await _jam_row(session, jam_id, lock="update")
+    now = datetime.now(UTC)
+    if row is None or not _is_open(row, now):
+        return False
+    total, finished = (
+        await session.execute(
+            sa.select(
+                sa.func.count(),
+                sa.func.count(jam_participant.c.training_session_id),
+            ).where(jam_participant.c.jam_id == jam_id)
+        )
+    ).one()
+    if total < 2 or finished < total:
+        return False
+    await session.execute(jam.update().where(jam.c.id == jam_id).values(ended_at=now))
+    return True
 
 
 async def _draft_exercises(
