@@ -42,8 +42,9 @@ semantics in the [routine APIs](../../README.md#routine-and-exercise-apis),
 
 ## Remaining gaps
 
-There is no training WebSocket/shared live-session service, camera/form-analysis API or
-non-gym measurement format flow. Live browser acceptance is separate from the backend
+Apart from the Jam live-update socket (`/api/v1/jams/{id}/live`, see the README's Jams
+section), there is no training WebSocket/shared live-session service, camera/form-analysis
+API or non-gym measurement format flow. Live browser acceptance is separate from the backend
 integration suite; native device, provider and multi-device conflict behavior require
 their own evidence. Migration downgrades that remove draft/idempotency metadata have
 documented data-loss limits; review the README before downgrading.

@@ -102,7 +102,11 @@ async def save_draft(
                 raise IdempotencyConflict
         # Validate private catalogue access and session-level routine origin before saving.
         await sessions.validate_sources(session, user_id, data)
-        if data.jam_id is not None and not await jams.is_participant(session, user_id, data.jam_id):
+        if data.jam_id is not None and not (
+            await jams.is_participant(session, user_id, data.jam_id)
+            if row is not None
+            else await jams.can_start_workout(session, user_id, data.jam_id)
+        ):
             raise InvalidSelection
         if row is None:
             await session.execute(
