@@ -24,6 +24,7 @@ from app.features.posts.errors import (
     EmptyPost,
     InvalidPostTarget,
     JamMismatch,
+    JamPostNotPublic,
     LeagueResultAlreadyShared,
     LeagueResultUnavailable,
     LeagueUnavailable,
@@ -53,6 +54,8 @@ from app.features.posts.models import (
 )
 from app.features.posts.schemas import (
     FEED_DESCRIPTION_LIMIT,
+    CollaboratorWorkout,
+    CollaboratorWorkouts,
     CommentPage,
     CommentResponse,
     LeagueResultOptions,
@@ -551,6 +554,55 @@ async def get_post_workout(session: AsyncSession, user_id: int, post_id: int) ->
     return WorkoutDetail(**summary.model_dump(), detailed_exercises=exercises)
 
 
+async def get_collaborator_workouts(
+    session: AsyncSession, user_id: int, post_id: int
+) -> CollaboratorWorkouts:
+    """Each Jam participant's own completed workout for a visible collaborative post.
+
+    Only posts that show the workout was done together (``jam_id`` set) have them; other
+    posts are 404. Participants who never finished are left out: nothing is invented."""
+    row = (
+        await session.execute(
+            _visible_posts(user_id)
+            .with_only_columns(post.c.user_id, post.c.jam_id)
+            .where(post.c.id == post_id)
+        )
+    ).first()
+    if row is None or row.jam_id is None:
+        raise PostNotFound
+    members = (
+        await session.execute(
+            sa.select(jam_participant.c.user_id, jam_participant.c.training_session_id)
+            .where(
+                jam_participant.c.jam_id == row.jam_id,
+                jam_participant.c.training_session_id.is_not(None),
+            )
+            .order_by(
+                jam_participant.c.user_id != row.user_id,
+                jam_participant.c.joined_at,
+                jam_participant.c.user_id,
+            )
+        )
+    ).all()
+    ids = {member.training_session_id for member in members}
+    summaries = await _workouts(session, ids)
+    exercises = await workout_exercises(session, ids)
+    people = await _authors(session, {member.user_id for member in members})
+    items = [
+        CollaboratorWorkout(
+            person=people[member.user_id],
+            is_author=member.user_id == row.user_id,
+            workout=WorkoutDetail(
+                **summaries[member.training_session_id].model_dump(),
+                detailed_exercises=exercises.get(member.training_session_id, []),
+            ),
+        )
+        for member in members
+        if member.user_id in people and member.training_session_id in summaries
+    ]
+    return CollaboratorWorkouts(items=items)
+
+
 async def get_workout_template(
     session: AsyncSession, user_id: int, post_id: int
 ) -> WorkoutTemplate:
@@ -930,6 +982,9 @@ async def create_post(
         raise EmptyPost
     if training_session_id is None and jam_id is not None:
         raise JamMismatch
+    # Kinetix-041: collaborative Jam posts can only be public.
+    if jam_id is not None and visibility != PostVisibility.PUBLIC:
+        raise JamPostNotPublic
     normalized = [
         await asyncio.to_thread(normalize_post_image, *image, max_bytes=max_image_bytes)
         for image in images

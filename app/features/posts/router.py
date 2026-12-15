@@ -15,6 +15,7 @@ from app.features.posts.errors import (
     EmptyPost,
     InvalidPostTarget,
     JamMismatch,
+    JamPostNotPublic,
     LeagueResultAlreadyShared,
     LeagueResultUnavailable,
     LeagueUnavailable,
@@ -30,6 +31,7 @@ from app.features.posts.models import PostType, PostVisibility
 from app.features.posts.schemas import (
     MAX_POST_CAPTION,
     MAX_POST_DESCRIPTION,
+    CollaboratorWorkouts,
     CommentCreate,
     CommentPage,
     CommentResponse,
@@ -119,6 +121,8 @@ async def post_post(
         raise HTTPException(422, "Share one of your completed workouts") from None
     except JamMismatch:
         raise HTTPException(422, "This workout was not done in that Jam") from None
+    except JamPostNotPublic:
+        raise HTTPException(422, "Jam posts are always public") from None
     except WorkoutAlreadyShared:
         raise HTTPException(409, "This workout has already been shared") from None
     except LeagueUnavailable:
@@ -178,6 +182,20 @@ async def get_post_workout(
         return await service.get_post_workout(session, user.id, post_id)
     except PostNotFound:
         raise HTTPException(404, "Post not found or it does not share a workout") from None
+
+
+@router.get(
+    "/{post_id}/collaborator-workouts",
+    responses={404: {"description": "Post not found or it is not a collaborative Jam post"}},
+)
+async def get_collaborator_workouts(
+    post_id: ResourceId, user: CurrentUser, session: DatabaseSession
+) -> CollaboratorWorkouts:
+    """Each participant's own workout in a collaborative Jam post, author first."""
+    try:
+        return await service.get_collaborator_workouts(session, user.id, post_id)
+    except PostNotFound:
+        raise HTTPException(404, "Post not found or it is not a collaborative Jam post") from None
 
 
 @router.get(

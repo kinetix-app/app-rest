@@ -77,6 +77,19 @@ class WorkoutDetail(WorkoutSummary):
     detailed_exercises: list[WorkoutExercise]
 
 
+class CollaboratorWorkout(BaseModel):
+    """One participant's own completed workout in a collaborative Jam post."""
+
+    person: PostAuthor
+    is_author: bool
+    workout: WorkoutDetail
+
+
+class CollaboratorWorkouts(BaseModel):
+    # The post author first, then the other participants who finished, in joining order.
+    items: list[CollaboratorWorkout]
+
+
 class UnsavedCustomExercise(BaseModel):
     id: int
     name: str
