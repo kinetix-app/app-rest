@@ -39,6 +39,8 @@ class JamSummary(BaseModel):
     ended_at: datetime | None
     # The participant who ended the Jam for everyone (Kinetix-043); null if open or expired.
     ended_by: JamPerson | None
+    # Why a closed Jam closed: ended_by_participant, everyone_finished or expired; null if open.
+    end_reason: Literal["ended_by_participant", "everyone_finished", "expired"] | None
     # Joining, sharing links and starting the workout require an open Jam.
     is_open: bool
     is_creator: bool
