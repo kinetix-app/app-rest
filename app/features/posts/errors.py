@@ -17,6 +17,10 @@ class PostActionForbidden(PostError):
     """The account can see the resource but may not change it."""
 
 
+class JamMismatch(PostError):
+    """The shared workout was not done in the given Jam."""
+
+
 class EmptyPost(PostError):
     """A post without a workout, caption or photo."""
 
