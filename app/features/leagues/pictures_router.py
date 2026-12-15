@@ -7,6 +7,7 @@ from fastapi.responses import Response
 
 from app.core.auth.dependencies import CurrentUser
 from app.db.session import DatabaseSession
+from app.features.accounts import pictures as account_pictures
 from app.features.accounts.errors import (
     InvalidPicture,
     PictureMissing,
@@ -22,7 +23,9 @@ router = APIRouter()
 LeagueId = Annotated[int, Path(gt=0, le=2**63 - 1)]
 
 
-def picture_http_error(error: Exception) -> HTTPException:
+def picture_http_error(
+    error: Exception, max_mb: int = account_pictures.DEFAULT_MAX_PICTURE_MB
+) -> HTTPException:
     if isinstance(error, LeagueNotFound):
         return HTTPException(404, "League not found")
     if isinstance(error, LeagueForbidden):
@@ -30,11 +33,11 @@ def picture_http_error(error: Exception) -> HTTPException:
     if isinstance(error, PictureMissing):
         return HTTPException(404, "No league picture uploaded")
     if isinstance(error, PictureTooLarge):
-        return HTTPException(413, "League picture exceeds 5 MiB limit")
+        return HTTPException(413, f"League picture exceeds {max_mb} MiB limit")
     if isinstance(error, UnsupportedPicture):
-        return HTTPException(415, "Use a JPEG, PNG or WebP image")
+        return HTTPException(415, account_pictures.UNSUPPORTED_PICTURE_DETAIL)
     if isinstance(error, InvalidPicture):
-        return HTTPException(422, "Use a valid image with at most 16 million pixels")
+        return HTTPException(422, account_pictures.INVALID_PICTURE_DETAIL)
     return HTTPException(503, "League picture storage is unavailable")
 
 
@@ -43,9 +46,9 @@ def picture_http_error(error: Exception) -> HTTPException:
     responses={
         403: {"description": "League administrator required"},
         404: {"description": "League not found"},
-        413: {"description": "League picture exceeds 5 MiB limit"},
-        415: {"description": "Use a JPEG, PNG or WebP image"},
-        422: {"description": "Use a valid image with at most 16 million pixels"},
+        413: {"description": "League picture exceeds configured size limit"},
+        415: {"description": account_pictures.UNSUPPORTED_PICTURE_DETAIL},
+        422: {"description": account_pictures.INVALID_PICTURE_DETAIL},
         503: {"description": "League picture storage is unavailable"},
     },
 )
@@ -56,10 +59,18 @@ async def post_picture(
     request: Request,
     file: UploadFile,
 ) -> LeagueDetail:
+    max_mb = account_pictures.max_image_upload_mb(request)
+    max_bytes = account_pictures.max_image_upload_bytes(request)
     try:
-        data = await file.read(pictures.MAX_PICTURE_BYTES + 1)
+        data = await file.read(max_bytes + 1)
         return await pictures.upload_picture(
-            session, user.id, league_id, request.app.state.blob_storage, data, file.content_type
+            session,
+            user.id,
+            league_id,
+            request.app.state.blob_storage,
+            data,
+            file.content_type,
+            max_bytes=max_bytes,
         )
     except (
         LeagueNotFound,
@@ -69,7 +80,7 @@ async def post_picture(
         InvalidPicture,
         PictureStorageUnavailable,
     ) as error:
-        raise picture_http_error(error) from None
+        raise picture_http_error(error, max_mb=max_mb) from None
     finally:
         await file.close()
 
@@ -89,7 +100,9 @@ async def get_picture(
             session, user.id, league_id, request.app.state.blob_storage
         )
         return Response(
-            data, media_type="image/jpeg", headers={"Cache-Control": "private, no-store"}
+            data,
+            media_type=account_pictures.picture_media_type(data),
+            headers={"Cache-Control": "private, no-store"},
         )
     except (LeagueNotFound, PictureMissing, PictureStorageUnavailable) as error:
         raise picture_http_error(error) from None
@@ -132,7 +145,9 @@ async def get_member_picture(
             session, user.id, league_id, member_id, request.app.state.blob_storage
         )
         return Response(
-            data, media_type="image/jpeg", headers={"Cache-Control": "private, no-store"}
+            data,
+            media_type=account_pictures.picture_media_type(data),
+            headers={"Cache-Control": "private, no-store"},
         )
     except (LeagueNotFound, PictureMissing, PictureStorageUnavailable) as error:
         raise picture_http_error(error) from None

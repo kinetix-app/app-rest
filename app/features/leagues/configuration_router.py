@@ -14,6 +14,7 @@ from starlette.formparsers import MultiPartException, MultiPartParser
 
 from app.core.auth.dependencies import CurrentUser
 from app.db.session import DatabaseSession
+from app.features.accounts import pictures as account_pictures
 from app.features.accounts.errors import (
     InvalidPicture,
     PictureStorageUnavailable,
@@ -21,7 +22,12 @@ from app.features.accounts.errors import (
     UnsupportedPicture,
 )
 from app.features.leagues import pictures, service
-from app.features.leagues.errors import LeagueForbidden, LeagueNotFound
+from app.features.leagues.errors import (
+    LeagueCreatorRequired,
+    LeagueForbidden,
+    LeagueNotFound,
+    LegacyLeagueUnavailable,
+)
 from app.features.leagues.pictures_router import picture_http_error
 from app.features.leagues.schemas import (
     LeagueConfiguration,
@@ -126,23 +132,28 @@ async def create_configuration(
     async with _configuration(request, LeagueCreate) as (data, file):
         if file is None:
             return await service.create_league(session, user.id, data)
+        max_mb = account_pictures.max_image_upload_mb(request)
+        max_bytes = account_pictures.max_image_upload_bytes(request)
         try:
             return await pictures.create_with_picture(
                 session,
                 user.id,
                 data,
                 request.app.state.blob_storage,
-                await file.read(pictures.MAX_PICTURE_BYTES + 1),
+                await file.read(max_bytes + 1),
                 file.content_type,
+                max_bytes=max_bytes,
             )
         except _CONFIGURATION_ERRORS as error:
-            raise picture_http_error(error) from None
+            raise picture_http_error(error, max_mb=max_mb) from None
 
 
 @router.post(
     "/{league_id}/configuration",
     openapi_extra=_MULTIPART_BODY,
     responses={
+        403: {"description": "League administrator or competition creator required"},
+        409: {"description": "League calendar requires migration"},
         413: {"description": "Configuration or picture too large"},
         415: {"description": "Unsupported media type"},
         422: {"description": "Invalid configuration"},
@@ -154,6 +165,8 @@ async def edit_configuration(
     async with _configuration(request, LeagueConfiguration) as (data, file):
         if file is not None and data.remove_picture:
             raise HTTPException(422, "Choose picture replacement or removal")
+        max_mb = account_pictures.max_image_upload_mb(request)
+        max_bytes = account_pictures.max_image_upload_bytes(request)
         try:
             return await pictures.update_configuration(
                 session,
@@ -161,8 +174,13 @@ async def edit_configuration(
                 league_id,
                 data,
                 request.app.state.blob_storage,
-                await file.read(pictures.MAX_PICTURE_BYTES + 1) if file is not None else None,
+                await file.read(max_bytes + 1) if file is not None else None,
                 file.content_type if file is not None else None,
+                max_bytes=max_bytes,
             )
+        except LeagueCreatorRequired:
+            raise HTTPException(403, "League creator required") from None
+        except LegacyLeagueUnavailable:
+            raise HTTPException(409, "Legacy league requires explicit calendar migration") from None
         except _CONFIGURATION_ERRORS as error:
-            raise picture_http_error(error) from None
+            raise picture_http_error(error, max_mb=max_mb) from None

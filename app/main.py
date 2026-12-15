@@ -19,7 +19,11 @@ from app.core.storage.azure import BlobStorage
 from app.core.upload_limit import UploadLimit
 from app.db.session import create_database_engine
 from app.features.accounts.upload_limit import ProfileUploadLimit
-from app.features.posts.media import MAX_POST_REQUEST_BYTES, POST_REQUEST_LIMIT_DETAIL, POSTS_PATH
+from app.features.posts.media import (
+    POSTS_PATH,
+    max_post_request_bytes,
+    post_request_limit_detail,
+)
 
 logger = logging.getLogger("kinetix.requests")
 
@@ -49,12 +53,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     application = FastAPI(title="Kinetix API", version="0.1.0", lifespan=lifespan)
     # Picture and routine uploads keep their own limiter; posts use the generic one.
-    application.add_middleware(ProfileUploadLimit)
+    application.add_middleware(
+        ProfileUploadLimit, max_picture_bytes=configuration.max_image_upload_bytes
+    )
     application.add_middleware(
         UploadLimit,
         path=POSTS_PATH,
-        max_bytes=MAX_POST_REQUEST_BYTES,
-        detail=POST_REQUEST_LIMIT_DETAIL,
+        max_bytes=max_post_request_bytes(configuration.max_image_upload_bytes),
+        detail=post_request_limit_detail(configuration.max_image_upload_mb),
     )
     application.add_middleware(
         CORSMiddleware,

@@ -6,7 +6,7 @@ import httpx
 import pytest
 import sqlalchemy as sa
 
-from app.features.leagues.calculation import weekly_bounds
+from app.features.leagues.calendar import weekly_bounds
 from app.features.leagues.models import league, league_member, league_score
 from app.features.leagues.result_models import league_result
 from app.features.leagues.results import pending_results

@@ -3,25 +3,42 @@
 from azure.core.exceptions import AzureError
 
 from app.core.storage.azure import BlobStorage
-from app.features.accounts.pictures import MAX_PICTURE_BYTES, normalize_picture
+from app.features.accounts.pictures import (
+    DEFAULT_MAX_PICTURE_MB,
+    MAX_PICTURE_BYTES,
+    normalize_picture,
+)
 
 POSTS_PATH = "/api/v1/posts"
 MAX_POST_IMAGES = 5
 MAX_POST_IMAGE_BYTES = MAX_PICTURE_BYTES
 POST_IMAGE_MAX_SIDE = 1440
+_MULTIPART_OVERHEAD_BYTES = 64 * 1024
 # All images at their limit plus bounded multipart headers and text fields.
-MAX_POST_REQUEST_BYTES = MAX_POST_IMAGES * MAX_POST_IMAGE_BYTES + 64 * 1024
-POST_REQUEST_LIMIT_DETAIL = "Post upload exceeds 25 MiB limit"
+MAX_POST_REQUEST_BYTES = MAX_POST_IMAGES * MAX_POST_IMAGE_BYTES + _MULTIPART_OVERHEAD_BYTES
+POST_REQUEST_LIMIT_DETAIL = (
+    f"Post upload exceeds {MAX_POST_IMAGES * DEFAULT_MAX_PICTURE_MB} MiB limit"
+)
 STORAGE_ERRORS = (AzureError, TimeoutError, OSError, ValueError)
+
+
+def max_post_request_bytes(max_image_bytes: int = MAX_POST_IMAGE_BYTES) -> int:
+    return MAX_POST_IMAGES * max_image_bytes + _MULTIPART_OVERHEAD_BYTES
+
+
+def post_request_limit_detail(max_image_mb: int = DEFAULT_MAX_PICTURE_MB) -> str:
+    return f"Post upload exceeds {MAX_POST_IMAGES * max_image_mb} MiB limit"
 
 
 def blob_prefix(user_id: int) -> str:
     return f"posts/{user_id}/"
 
 
-def normalize_post_image(data: bytes, content_type: str | None) -> bytes:
-    """Validate like profile pictures, keep up to 1440px and strip all metadata."""
-    return normalize_picture(data, content_type, max_side=POST_IMAGE_MAX_SIDE)
+def normalize_post_image(
+    data: bytes, content_type: str | None, max_bytes: int = MAX_POST_IMAGE_BYTES
+) -> bytes:
+    """Validate like profile pictures, keep up to 1440px and save as WebP without metadata."""
+    return normalize_picture(data, content_type, max_side=POST_IMAGE_MAX_SIDE, max_bytes=max_bytes)
 
 
 async def cleanup_media(storage: BlobStorage | None, names: list[str], user_id: int) -> None:

@@ -8,9 +8,9 @@ from fastapi import APIRouter, HTTPException, Query
 
 from app.core.auth.dependencies import CurrentUser
 from app.db.session import DatabaseSession
-from app.features.leagues.errors import LeagueNotFound
+from app.features.leagues.errors import LeagueNotFound, LegacyLeagueUnavailable
 from app.features.leagues.router import LeagueId
-from app.features.leagues.standings import LegacyLeagueUnavailable, get_standings
+from app.features.leagues.standings import get_standings
 from app.features.leagues.standings_pages import (
     RoundNotFound,
     get_contributions_page,
@@ -85,9 +85,7 @@ async def standings_page(
     session: DatabaseSession,
     query: Annotated[StandingsPageQuery, Query()],
 ) -> StandingsPage:
-    return await _league_read(
-        get_standings_page(session, user.id, league_id, query.round_id, query.offset, query.limit)
-    )
+    return await _league_read(get_standings_page(session, user.id, league_id, query))
 
 
 @router.get(
@@ -104,11 +102,7 @@ async def standings_contributions(
     session: DatabaseSession,
     query: Annotated[StandingsPageQuery, Query()],
 ) -> ContributionsPage:
-    return await _league_read(
-        get_contributions_page(
-            session, user.id, league_id, query.round_id, query.offset, query.limit
-        )
-    )
+    return await _league_read(get_contributions_page(session, user.id, league_id, query))
 
 
 @router.get(
@@ -125,8 +119,11 @@ async def member_score_history(
     user: CurrentUser,
     session: DatabaseSession,
     before: date | None = None,
+    before_session_id: Annotated[int | None, Query(gt=0, le=2**63 - 1)] = None,
     limit: PageSize = 20,
 ) -> MemberScoreHistory:
+    if before_session_id is not None and before is None:
+        raise HTTPException(422, "Supply the before date with before_session_id")
     return await _league_read(
-        get_score_history(session, user.id, league_id, member_id, before, limit)
+        get_score_history(session, user.id, league_id, member_id, before, before_session_id, limit)
     )

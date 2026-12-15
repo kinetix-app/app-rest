@@ -1,15 +1,61 @@
 """Authenticated result reads and explicit acknowledgement after display."""
 
+from datetime import datetime
+
 from fastapi import APIRouter, HTTPException, Response
+from pydantic import BaseModel
 
 from app.core.auth.dependencies import CurrentUser
 from app.db.session import DatabaseSession
-from app.features.leagues.errors import LeagueNotFound
-from app.features.leagues.results import acknowledge_result, pending_results
+from app.features.leagues.errors import LeagueNotFound, LegacyLeagueUnavailable
+from app.features.leagues.results import (
+    acknowledge_result,
+    list_shareable_results,
+    pending_results,
+    reveal_penalty,
+)
 from app.features.leagues.router import LeagueId
-from app.features.leagues.standings import LegacyLeagueUnavailable
 
 router = APIRouter(prefix="/leagues", tags=["leagues"])
+
+
+class RevealedPenalty(BaseModel):
+    selected_index: int
+    penalty: str
+
+
+class LeagueRoundResultItem(BaseModel):
+    result_id: int
+    round_id: int
+    start_at: datetime
+    end_at: datetime
+    author_score: str | None
+    author_position: int | None
+    author_is_loser: bool
+    has_penalty: bool
+    selected_penalty: str | None
+    already_shared: bool
+
+
+@router.get(
+    "/{league_id}/results",
+    responses={
+        404: {"description": "League not found"},
+        409: {"description": "League calendar requires migration"},
+    },
+)
+async def saved_results(
+    league_id: LeagueId, user: CurrentUser, session: DatabaseSession
+) -> list[LeagueRoundResultItem]:
+    try:
+        return [
+            LeagueRoundResultItem.model_validate(item)
+            for item in await list_shareable_results(session, user.id, league_id)
+        ]
+    except LeagueNotFound:
+        raise HTTPException(404, "League not found") from None
+    except LegacyLeagueUnavailable:
+        raise HTTPException(409, "Legacy league requires explicit calendar migration") from None
 
 
 @router.get(
@@ -24,6 +70,26 @@ async def pending(league_id: LeagueId, user: CurrentUser, session: DatabaseSessi
         return await pending_results(session, user.id, league_id)
     except LeagueNotFound:
         raise HTTPException(404, "League not found") from None
+    except LegacyLeagueUnavailable:
+        raise HTTPException(409, "Legacy league requires explicit calendar migration") from None
+
+
+@router.post(
+    "/{league_id}/results/{result_id}/spin",
+    responses={
+        404: {"description": "Penalty result not found"},
+        409: {"description": "League calendar requires migration"},
+    },
+)
+async def spin(
+    league_id: LeagueId, result_id: LeagueId, user: CurrentUser, session: DatabaseSession
+) -> RevealedPenalty:
+    try:
+        return RevealedPenalty.model_validate(
+            await reveal_penalty(session, user.id, league_id, result_id)
+        )
+    except LeagueNotFound:
+        raise HTTPException(404, "Penalty result not found") from None
     except LegacyLeagueUnavailable:
         raise HTTPException(409, "Legacy league requires explicit calendar migration") from None
 

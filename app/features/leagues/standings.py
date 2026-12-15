@@ -10,14 +10,13 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.features.accounts.models import Profile
-from app.features.leagues.errors import LeagueNotFound
+from app.features.leagues.calendar import materialize_rounds
+from app.features.leagues.errors import LeagueNotFound, LegacyLeagueUnavailable
+from app.features.leagues.membership import active_membership, participated_in_round
 from app.features.leagues.models import league, league_member, league_round, league_score
 from app.features.leagues.presentation import member_picture_urls
-from app.features.leagues.scoring import ensure_round
-
-
-class LegacyLeagueUnavailable(Exception):
-    """Legacy rows require an explicit product migration, not inferred timestamps."""
+from app.features.leagues.scoring_rules import ScoringRules
+from app.features.leagues.standings_schemas import CalculationInputs
 
 
 async def lock_league(session: AsyncSession, user_id: int, league_id: int):
@@ -28,7 +27,9 @@ async def lock_league(session: AsyncSession, user_id: int, league_id: int):
                 .where(
                     league.c.id == league_id,
                     sa.exists().where(
-                        league_member.c.league_id == league_id, league_member.c.user_id == user_id
+                        league_member.c.league_id == league_id,
+                        league_member.c.user_id == user_id,
+                        active_membership(),
                     ),
                 )
                 .with_for_update()
@@ -37,21 +38,19 @@ async def lock_league(session: AsyncSession, user_id: int, league_id: int):
         .mappings()
         .one_or_none()
     )
-    if row is None:
+    if row is None or not await session.scalar(
+        sa.select(
+            sa.exists().where(
+                league_member.c.league_id == league_id,
+                league_member.c.user_id == user_id,
+                active_membership(),
+            )
+        )
+    ):
         raise LeagueNotFound
     if row["timezone"] is None:
         raise LegacyLeagueUnavailable
     return row
-
-
-async def materialize_rounds(session: AsyncSession, row, now: datetime):
-    """Retain empty/missed weeks, including the first partial week."""
-    instant = row["created_at"]
-    current = None
-    while instant <= now:
-        current = await ensure_round(session, row, instant)
-        instant = current["end_at"]
-    return current
 
 
 def rank_totals(members, totals):
@@ -85,7 +84,7 @@ async def round_standings(session: AsyncSession, round_row, viewer_id: int):
                 .outerjoin(Profile, Profile.user_id == league_member.c.user_id)
                 .where(
                     league_member.c.league_id == round_row["league_id"],
-                    league_member.c.joined_at < round_row["end_at"],
+                    participated_in_round(round_row["start_at"], round_row["end_at"]),
                 )
             )
         )
@@ -97,7 +96,9 @@ async def round_standings(session: AsyncSession, round_row, viewer_id: int):
             await session.execute(
                 sa.select(league_score)
                 .where(league_score.c.round_id == round_row["id"])
-                .order_by(league_score.c.local_day, league_score.c.user_id)
+                .order_by(
+                    league_score.c.local_day, league_score.c.user_id, league_score.c.session_id
+                )
             )
         )
         .mappings()
@@ -114,18 +115,14 @@ async def round_standings(session: AsyncSession, round_row, viewer_id: int):
             "score": str(int(item["score"])),
         }
         if uid == viewer_id:
-            entry["calculation"] = {
-                "session_id": item["session_id"],
-                "volume_kg_reps": str(item["volume_kg_reps"]),
-                "duration_us": str(item["duration_us"]),
-                "body_weight_kg": str(item["body_weight_kg"]),
-                "formula_version": item["formula_version"],
-            }
+            entry["calculation"] = CalculationInputs.from_score(item).model_dump()
         contributions.append(entry)
     return {
         "id": round_row["id"],
         "start_at": round_row["start_at"],
         "end_at": round_row["end_at"],
+        "round_frequency": round_row["round_frequency"],
+        "scoring_rules": ScoringRules.from_columns(round_row).model_dump(mode="json"),
         "standings": rank_totals(members, totals),
         "contributions": contributions,
     }
@@ -140,7 +137,10 @@ async def get_standings(session: AsyncSession, user_id: int, league_id: int):
             (
                 await session.execute(
                     sa.select(league_round)
-                    .where(league_round.c.league_id == league_id)
+                    .where(
+                        league_round.c.league_id == league_id,
+                        league_round.c.start_at <= current.start_at,
+                    )
                     .order_by(league_round.c.start_at.desc())
                 )
             )
@@ -161,6 +161,8 @@ async def get_standings(session: AsyncSession, user_id: int, league_id: int):
         )
         totals = {}
         for detail in details:
+            if detail["scoring_rules"]["formula"] != current.scoring_formula:
+                continue
             for member in detail["standings"]:
                 uid = member["user_id"]
                 totals[uid] = totals.get(uid, 0) + int(member["score"])

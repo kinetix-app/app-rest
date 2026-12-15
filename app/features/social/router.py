@@ -71,7 +71,9 @@ async def get_person_picture(
         raise HTTPException(503, "Profile picture storage is unavailable") from None
     # Short private caching: a replaced photo shows up within minutes.
     return Response(
-        data, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=300"}
+        data,
+        media_type=pictures.picture_media_type(data),
+        headers={"Cache-Control": "private, max-age=300"},
     )
 
 

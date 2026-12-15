@@ -20,6 +20,7 @@ class PostVisibility(StrEnum):
 class PostType(StrEnum):
     SESSION = "SESSION"
     LEAGUE_PENALTY = "LEAGUE_PENALTY"
+    LEAGUE_RESULT = "LEAGUE_RESULT"
     GENERAL = "GENERAL"
 
 
@@ -47,7 +48,7 @@ post = sa.Table(
         "type",
         sa.Enum(PostType, native_enum=False, create_constraint=False, validate_strings=True),
         nullable=False,
-        comment="Values: SESSION, LEAGUE_PENALTY, GENERAL",
+        comment="Values: SESSION, LEAGUE_PENALTY, LEAGUE_RESULT, GENERAL",
     ),
     sa.Column(
         "training_session_id",
@@ -58,7 +59,25 @@ post = sa.Table(
         comment="Shared completed workout; set for SESSION posts, at most one post per workout",
     ),
     sa.Column("caption", sa.String(160), nullable=False, server_default=""),
+    sa.Column(
+        "league_id",
+        sa.BigInteger(),
+        sa.ForeignKey("league.id"),
+        nullable=True,
+        comment="Target league for LEAGUE visibility or shared league results",
+    ),
+    sa.Column(
+        "league_result_id",
+        sa.BigInteger(),
+        nullable=True,
+        comment="Shared saved round result; at most one post per user and result",
+    ),
+    sa.ForeignKeyConstraint(
+        ["league_id", "league_result_id"], ["league_result.league_id", "league_result.id"]
+    ),
+    sa.UniqueConstraint("user_id", "league_result_id", name="uq_post_user_id_league_result_id"),
 )
+sa.Index("ix_post_league_id", post.c.league_id)
 
 file = sa.Table(
     "file",

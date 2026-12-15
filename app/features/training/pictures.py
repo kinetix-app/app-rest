@@ -88,13 +88,14 @@ async def upload_picture(
     storage: BlobStorage | None,
     data: bytes,
     content_type: str | None,
+    max_bytes: int = MAX_PICTURE_BYTES,
 ) -> RoutineResponse:
     await _owned_name(session, user_id, routine_id)
     if storage is None:
         raise PictureStorageUnavailable
-    normalized = await asyncio.to_thread(normalize_picture, data, content_type)
+    normalized = await asyncio.to_thread(normalize_picture, data, content_type, max_bytes=max_bytes)
     prefix = _prefix(user_id, routine_id)
-    name = f"{prefix}{uuid4().hex}.jpg"
+    name = f"{prefix}{uuid4().hex}.webp"
     try:
         await storage.upload_profile_picture(name, normalized)
     except _STORAGE_ERRORS:
@@ -117,9 +118,12 @@ async def create_with_picture(
     image: bytes,
     content_type: str | None,
     weight_unit: WeightUnit = "kg",
+    max_bytes: int = MAX_PICTURE_BYTES,
 ) -> RoutineResponse:
     # Normalize before DB/provider operations. Reserving a sequence value creates no row.
-    normalized = await asyncio.to_thread(normalize_picture, image, content_type)
+    normalized = await asyncio.to_thread(
+        normalize_picture, image, content_type, max_bytes=max_bytes
+    )
     if storage is None:
         raise PictureStorageUnavailable
     try:
@@ -132,7 +136,7 @@ async def create_with_picture(
         await session.rollback()
         raise
     prefix = _prefix(user_id, routine_id)
-    name = f"{prefix}{uuid4().hex}.jpg"
+    name = f"{prefix}{uuid4().hex}.webp"
     try:
         await storage.upload_profile_picture(name, normalized)
     except _STORAGE_ERRORS:
