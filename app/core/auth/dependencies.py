@@ -44,6 +44,17 @@ async def get_verified_identity(request: Request) -> VerifiedIdentity:
 VerifiedSession = Annotated[VerifiedIdentity, Depends(get_verified_identity)]
 
 
+async def verify_authorization(state, authorization: str) -> VerifiedIdentity:
+    """Verify an Authorization header value outside an HTTP request, such as the first
+    message of a WebSocket. Raises InvalidCredentials or AuthenticationUnavailable."""
+    if state.settings.auth_mode == "basic":
+        return verify_basic(authorization, state.settings)
+    scheme, _, token = authorization.partition(" ")
+    if scheme.lower() != "bearer" or not token.strip():
+        raise InvalidCredentials
+    return await state.clerk_verifier.verify(token.strip())
+
+
 async def get_current_user(identity: VerifiedSession, session: DatabaseSession) -> User:
     try:
         return await resolve_user(session, identity)

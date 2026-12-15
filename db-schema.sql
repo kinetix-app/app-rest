@@ -410,8 +410,10 @@ CREATE TABLE jam (
     created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
     -- Links and joining stop at this instant (24 hours after creation)
     expires_at TIMESTAMP WITH TIME ZONE NOT NULL,
-    -- Set when the creator ends the Jam before it expires
-    ended_at TIMESTAMP WITH TIME ZONE
+    -- Set when a participant ends the Jam for everyone before it expires
+    ended_at TIMESTAMP WITH TIME ZONE,
+    -- Participant who ended the Jam for everyone; null while open or if it expired
+    ended_by BIGINT REFERENCES users(id)
 );
 CREATE INDEX ix_jam_creator_id ON jam (creator_id);
 

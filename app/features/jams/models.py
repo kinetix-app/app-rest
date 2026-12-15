@@ -33,7 +33,14 @@ jam = sa.Table(
         "ended_at",
         sa.DateTime(timezone=True),
         nullable=True,
-        comment="Set when the creator ends the Jam before it expires",
+        comment="Set when a participant ends the Jam for everyone before it expires",
+    ),
+    sa.Column(
+        "ended_by",
+        sa.BigInteger(),
+        sa.ForeignKey(USER_ID_REFERENCE),
+        nullable=True,
+        comment="Participant who ended the Jam for everyone; null while open or if it expired",
     ),
 )
 sa.Index("ix_jam_creator_id", jam.c.creator_id)
