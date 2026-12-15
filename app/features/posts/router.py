@@ -15,6 +15,7 @@ from app.features.posts.errors import (
     EmptyPost,
     InvalidPostTarget,
     JamMismatch,
+    JamPostNotPublic,
     LeagueResultAlreadyShared,
     LeagueResultUnavailable,
     LeagueUnavailable,
@@ -119,6 +120,8 @@ async def post_post(
         raise HTTPException(422, "Share one of your completed workouts") from None
     except JamMismatch:
         raise HTTPException(422, "This workout was not done in that Jam") from None
+    except JamPostNotPublic:
+        raise HTTPException(422, "Jam posts are always public") from None
     except WorkoutAlreadyShared:
         raise HTTPException(409, "This workout has already been shared") from None
     except LeagueUnavailable:

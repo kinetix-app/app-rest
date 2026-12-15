@@ -597,7 +597,7 @@ one to the Jam, which then reports them as `finished`.
 
 Close codes: `4401` invalid or missing credentials, `4403` account denied, `4404` no such Jam or not a participant, `1013` authentication temporarily unavailable. Routes publish an event only after the change is committed, and each socket reloads the persisted values it may see with a short database session, so events never carry stale or unauthorized data. The event hub lives in the API process: production runs a single Uvicorn process, and more workers or instances need shared event infrastructure (for example Redis, or Postgres LISTEN/NOTIFY on a direct, non-pooled connection) first.
 
-**Sharing as done together.** Workout options and post workouts include `jam: {id, title, partners}` when the workout was done in a Jam (partners are the other participants). `POST /api/v1/posts` accepts an optional `jam_id`; it must be the Jam that workout belongs to (422 otherwise). Posts show `workout.jam` only when the author sent that `jam_id`, otherwise it is null.
+**Sharing as done together.** Workout options and post workouts include `jam: {id, title, partners}` when the workout was done in a Jam (partners are the other participants). `POST /api/v1/posts` accepts an optional `jam_id`; it must be the Jam that workout belongs to (422 otherwise). Posts show `workout.jam` only when the author sent that `jam_id`, otherwise it is null. Collaborative Jam posts are public only (Kinetix-041): a post with `jam_id` and any other `visibility` gets 422 "Jam posts are always public". When other participants are warned is pending DEC-06.
 
 Revision `20261214_01` adds `jam`, `jam_participant` (indexed on `user_id`, unique
 `training_session_id`), `jam_link` (indexed on `jam_id`) and the nullable `post.jam_id`.
