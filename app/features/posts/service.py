@@ -19,6 +19,7 @@ from app.features.leagues.membership import active_membership, eligible_at_close
 from app.features.leagues.models import league, league_member, league_round
 from app.features.leagues.result_models import league_result
 from app.features.leagues.scoring_rules import SCORING_RULE_COLUMNS, ScoringRules
+from app.features.notifications.inbox import Notification, record_notification
 from app.features.posts.errors import (
     CommentNotFound,
     EmptyPost,
@@ -1134,11 +1135,27 @@ async def delete_post(
 
 async def set_like(session: AsyncSession, user_id: int, post_id: int, liked: bool) -> LikeResponse:
     try:
-        await _visible_owner(session, user_id, post_id, lock="share")
+        owner = await _visible_owner(session, user_id, post_id, lock="update")
         if liked:
-            await session.execute(
-                insert(post_like).values(post_id=post_id, user_id=user_id).on_conflict_do_nothing()
+            inserted = await session.execute(
+                insert(post_like)
+                .values(post_id=post_id, user_id=user_id)
+                .on_conflict_do_nothing()
+                .returning(post_like.c.user_id)
             )
+            fresh = inserted.scalar_one_or_none() is not None
+            previous = await session.scalar(
+                sa.select(Notification.id)
+                .where(
+                    Notification.actor_id == user_id,
+                    Notification.target_id == post_id,
+                    Notification.kind == "post_like",
+                    Notification.user_id == owner,
+                )
+                .limit(1)
+            )
+            if fresh and previous is None:
+                await record_notification(session, owner, user_id, "post_like", post_id)
         else:
             await session.execute(
                 sa.delete(post_like).where(
@@ -1200,7 +1217,8 @@ async def create_comment(
     session: AsyncSession, user_id: int, post_id: int, text: str
 ) -> CommentResponse:
     try:
-        await _visible_owner(session, user_id, post_id, lock="share")
+        owner = await _visible_owner(session, user_id, post_id, lock="share")
+        await record_notification(session, owner, user_id, "post_comment", post_id, text)
         comment_id = await session.scalar(
             post_comment.insert()
             .values(post_id=post_id, user_id=user_id, comment=text)

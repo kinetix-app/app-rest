@@ -1,5 +1,7 @@
 """Typed environment configuration without import-time database connections."""
 
+import json
+from dataclasses import dataclass
 from math import ceil
 from typing import Literal, Self
 from urllib.parse import urlsplit
@@ -48,6 +50,14 @@ class DatabaseSettings(BaseSettings):
         return {"connect_timeout": ceil(self.database_timeout_seconds)}
 
 
+@dataclass(frozen=True)
+class FcmServiceAccountConfig:
+    project_id: str
+    client_email: str
+    private_key: str
+    token_uri: str = "https://oauth2.googleapis.com/token"
+
+
 class Settings(DatabaseSettings):
     app_env: Literal["development", "test", "production"] = "development"
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
@@ -76,6 +86,9 @@ class Settings(DatabaseSettings):
     clerk_audience: str | None = None
     clerk_clock_skew_seconds: int = Field(default=5, ge=0, le=30)
 
+    fcm_service_account_json: SecretStr | None = None
+    push_timeout_seconds: float = Field(default=10, gt=0, le=60)
+
     @field_validator(
         "auth_mode",
         "clerk_issuer",
@@ -83,11 +96,14 @@ class Settings(DatabaseSettings):
         "clerk_secret_key",
         "azure_storage_connection_string",
         "azure_storage_media_base_url",
+        "fcm_service_account_json",
         mode="before",
     )
     @classmethod
-    def empty_auth_setting(cls, value: str | None) -> str | None:
-        return None if value == "" else value
+    def empty_auth_setting(cls, value: str | SecretStr | None) -> str | SecretStr | None:
+        if value == "" or (isinstance(value, SecretStr) and value.get_secret_value() == ""):
+            return None
+        return value
 
     @field_validator("basic_auth_users")
     @classmethod
@@ -161,3 +177,45 @@ class Settings(DatabaseSettings):
         if self.azure_storage_local_public_read and self.app_env == "production":
             raise ValueError("Local public blob access is forbidden in production")
         return self
+
+    @model_validator(mode="after")
+    def validate_push_configuration(self) -> Self:
+        self.fcm_service_account()
+        return self
+
+    def fcm_service_account(self) -> FcmServiceAccountConfig | None:
+        if self.fcm_service_account_json is None:
+            return None
+        try:
+            payload = json.loads(self.fcm_service_account_json.get_secret_value())
+        except json.JSONDecodeError:
+            raise ValueError("FCM_SERVICE_ACCOUNT_JSON must be valid JSON") from None
+        if not isinstance(payload, dict):
+            raise ValueError("FCM_SERVICE_ACCOUNT_JSON must be a JSON object")
+        project_id = payload.get("project_id")
+        client_email = payload.get("client_email")
+        private_key = payload.get("private_key")
+        token_uri = payload.get("token_uri", "https://oauth2.googleapis.com/token")
+        if not all(
+            isinstance(item, str) and item.strip()
+            for item in (project_id, client_email, private_key, token_uri)
+        ):
+            raise ValueError(
+                "FCM_SERVICE_ACCOUNT_JSON requires project_id, client_email and private_key"
+            )
+        parsed_uri = urlsplit(token_uri)
+        if (
+            parsed_uri.scheme != "https"
+            or not parsed_uri.hostname
+            or parsed_uri.username
+            or parsed_uri.password
+            or parsed_uri.query
+            or parsed_uri.fragment
+        ):
+            raise ValueError("FCM token_uri must be an HTTPS URL without credentials or queries")
+        return FcmServiceAccountConfig(
+            project_id=project_id.strip(),
+            client_email=client_email.strip(),
+            private_key=private_key,
+            token_uri=token_uri.strip(),
+        )

@@ -548,3 +548,32 @@ CREATE TABLE league_score (
     FOREIGN KEY (session_id, user_id) REFERENCES training_session (id, user_id)
 );
 CREATE INDEX ix_league_score_member_day ON league_score (league_id, user_id, local_day, session_id);
+
+-- Registered client installations for remote push notifications.
+CREATE TABLE push_device (
+    id BIGSERIAL PRIMARY KEY,
+    user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    installation_id VARCHAR(64) NOT NULL,
+    -- Values: android, ios
+    platform VARCHAR(16) NOT NULL,
+    -- Values: fcm, expo, apns
+    provider VARCHAR(16) NOT NULL,
+    push_token VARCHAR(4096) NOT NULL UNIQUE,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
+    UNIQUE (user_id, installation_id)
+);
+
+CREATE INDEX ix_push_device_user_id ON push_device (user_id);
+
+CREATE TABLE in_app_notification (
+    id BIGSERIAL PRIMARY KEY,
+    user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    actor_id BIGINT REFERENCES users(id) ON DELETE SET NULL,
+    kind VARCHAR(32) NOT NULL,
+    target_id BIGINT NOT NULL,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
+    read_at TIMESTAMP WITH TIME ZONE
+);
+
+CREATE INDEX ix_in_app_notification_user_id ON in_app_notification (user_id);

@@ -9,6 +9,7 @@ from app.core.auth.dependencies import CurrentUser
 from app.db.session import DatabaseSession
 from app.features.accounts import pictures
 from app.features.accounts.errors import InvalidPicture, PictureTooLarge, UnsupportedPicture
+from app.features.notifications.friend_push import deliver_friend_events
 from app.features.posts import service
 from app.features.posts.errors import (
     CommentNotFound,
@@ -272,10 +273,12 @@ async def delete_post(
 
 @router.put("/{post_id}/like", responses=NOT_FOUND)
 async def put_like(
-    post_id: ResourceId, user: CurrentUser, session: DatabaseSession
+    post_id: ResourceId, user: CurrentUser, session: DatabaseSession, request: Request
 ) -> LikeResponse:
     try:
-        return await service.set_like(session, user.id, post_id, True)
+        result = await service.set_like(session, user.id, post_id, True)
+        await deliver_friend_events(session, request)
+        return result
     except PostNotFound:
         raise HTTPException(404, POST_NOT_FOUND) from None
 
@@ -306,10 +309,16 @@ async def get_comments(
 
 @router.post("/{post_id}/comments", status_code=201, responses=NOT_FOUND)
 async def post_comment(
-    post_id: ResourceId, data: CommentCreate, user: CurrentUser, session: DatabaseSession
+    post_id: ResourceId,
+    data: CommentCreate,
+    user: CurrentUser,
+    session: DatabaseSession,
+    request: Request,
 ) -> CommentResponse:
     try:
-        return await service.create_comment(session, user.id, post_id, data.comment)
+        result = await service.create_comment(session, user.id, post_id, data.comment)
+        await deliver_friend_events(session, request)
+        return result
     except PostNotFound:
         raise HTTPException(404, POST_NOT_FOUND) from None
 
