@@ -15,6 +15,8 @@ from app.features.posts.errors import (
     CommentNotFound,
     EmptyPost,
     InvalidPostTarget,
+    JamMismatch,
+    JamPostNotPublic,
     LeagueResultAlreadyShared,
     LeagueResultUnavailable,
     LeagueUnavailable,
@@ -30,6 +32,7 @@ from app.features.posts.models import PostType, PostVisibility
 from app.features.posts.schemas import (
     MAX_POST_CAPTION,
     MAX_POST_DESCRIPTION,
+    CollaboratorWorkouts,
     CommentCreate,
     CommentPage,
     CommentResponse,
@@ -37,6 +40,7 @@ from app.features.posts.schemas import (
     LikeResponse,
     PostPage,
     PostResponse,
+    PostUpdate,
     WorkoutDetail,
     WorkoutOptions,
     WorkoutTemplate,
@@ -86,6 +90,7 @@ async def post_post(
     text: Annotated[str, Form(max_length=MAX_POST_DESCRIPTION, deprecated=True)] = "",
     visibility: Annotated[Literal["PUBLIC", "FRIENDS", "PRIVATE", "LEAGUE"], Form()] = "PUBLIC",
     files: Annotated[list[UploadFile] | None, File()] = None,
+    jam_id: Annotated[int | None, Form(gt=0, le=2**63 - 1)] = None,
 ) -> PostResponse:
     uploads = files or []
     try:
@@ -108,12 +113,17 @@ async def post_post(
             post_type=PostType(post_type) if post_type is not None else None,
             visibility=PostVisibility(visibility),
             images=images,
+            jam_id=jam_id,
             max_image_bytes=max_bytes,
         )
     except EmptyPost:
         raise HTTPException(422, "Add a caption, description, photo or workout") from None
     except WorkoutUnavailable:
         raise HTTPException(422, "Share one of your completed workouts") from None
+    except JamMismatch:
+        raise HTTPException(422, "This workout was not done in that Jam") from None
+    except JamPostNotPublic:
+        raise HTTPException(422, "Jam posts are always public") from None
     except WorkoutAlreadyShared:
         raise HTTPException(409, "This workout has already been shared") from None
     except LeagueUnavailable:
@@ -176,6 +186,20 @@ async def get_post_workout(
 
 
 @router.get(
+    "/{post_id}/collaborator-workouts",
+    responses={404: {"description": "Post not found or it is not a collaborative Jam post"}},
+)
+async def get_collaborator_workouts(
+    post_id: ResourceId, user: CurrentUser, session: DatabaseSession
+) -> CollaboratorWorkouts:
+    """Each participant's own workout in a collaborative Jam post, author first."""
+    try:
+        return await service.get_collaborator_workouts(session, user.id, post_id)
+    except PostNotFound:
+        raise HTTPException(404, "Post not found or it is not a collaborative Jam post") from None
+
+
+@router.get(
     "/{post_id}/workout-template",
     responses=NOT_FOUND,
 )
@@ -187,6 +211,30 @@ async def get_workout_template(
         return await service.get_workout_template(session, user.id, post_id)
     except PostNotFound:
         raise HTTPException(404, POST_NOT_FOUND) from None
+
+
+@router.patch(
+    "/{post_id}",
+    responses={
+        404: {"description": POST_NOT_FOUND},
+        403: {"description": "Only the author can edit a post"},
+        422: {"description": "Empty post or invalid fields"},
+    },
+)
+async def patch_post(
+    post_id: ResourceId, data: PostUpdate, user: CurrentUser, session: DatabaseSession
+) -> PostResponse:
+    """Edit the caption and/or description of one of the caller's posts."""
+    try:
+        return await service.update_post(
+            session, user.id, post_id, caption=data.caption, description=data.description
+        )
+    except PostNotFound:
+        raise HTTPException(404, POST_NOT_FOUND) from None
+    except PostActionForbidden:
+        raise HTTPException(403, "Only the author can edit a post") from None
+    except EmptyPost:
+        raise HTTPException(422, "Add a caption, description, photo or workout") from None
 
 
 @router.post(

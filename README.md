@@ -477,6 +477,7 @@ media.
 | `GET /api/v1/posts/{id}` | One visible post. |
 | `GET /api/v1/posts/{id}/workout` | The same title and totals with ordered exercises and recorded sets. Exercise image URLs are returned when the viewer can access the exercise. |
 | `GET /api/v1/posts/{id}/workout-template` | A visible workout’s title and ordered selectable exercises with recorded sets. Returns skipped exercise names and 404 for invisible or workout-free posts. |
+| `PATCH /api/v1/posts/{id}` | Author only (403 otherwise). JSON `{caption?, description?}`, trimmed, same limits as creation; omitted fields are kept and unknown fields are rejected. The workout, photos, visibility, likes and comments are unchanged. A post without a workout or photos must keep a caption or description (422). Returns the updated post. |
 | `DELETE /api/v1/posts/{id}` | Author only (403 otherwise). Removes the post, its likes, comments and file rows in one transaction, then deletes its blobs. The workout itself is kept and can be shared again. |
 | `PUT` / `DELETE /api/v1/posts/{id}/like` | Idempotent like/unlike. Returns `{liked, like_count}`. |
 | `GET /api/v1/posts/{id}/comments?limit=50&after_id=` | Oldest first. Limit 1–100. Pass `next_after_id` as `after_id` for the next page. |
@@ -552,6 +553,63 @@ Revision `20261120_03` adds the `friendship` table (indexed on `user_high_id`; t
 key covers `user_low_id`) and documents the `FRIENDS` visibility. Downgrading turns
 friends-only posts into private posts so they never widen their audience.
 
+## Jams (Kinetix-035)
+
+A Jam lets friends do the same workout together. The creator picks one of their routines
+(with at least one exercise), becomes the first participant and gets a link. The app turns
+the returned token into its `/jam/{token}` page (`kinetix://jam/{token}` on devices).
+
+**Link rules (DEC-05 as agreed for this feature).** A link works while its Jam is open: until
+the creator ends it, and at most 24 hours after it was created (`expires_at`). Only the
+creator's accepted friends can join; anyone else gets 403 and cannot see the Jam. Unknown
+tokens return 404 and closed Jams return 410. Only the SHA-256 of each token is stored, so
+a token is shown once; the creator can request more links while the Jam is open, and every
+link stops working when the Jam closes. Joining is idempotent, only adds membership and
+never publishes a post or starts a workout.
+
+| Route | Behavior |
+|---|---|
+| `POST /api/v1/jams` | JSON `{"routine_id": 1}`. Returns `{jam, link: {token, expires_at}}` (201). 422 unless it is the caller's routine with at least one exercise. |
+| `GET /api/v1/jams` | The caller's 20 most recent Jams, newest first. |
+| `GET /api/v1/jams/{id}` | Participants only (404 otherwise). Title, creator, `expires_at`, `ended_at`, `ended_by`, `is_open`, `is_creator`, participants with `finished`, and the caller's `my_session_id`. |
+| `POST /api/v1/jams/{id}/links` | Creator only (403). Another link for an open Jam (410 once closed). |
+| `POST /api/v1/jams/{id}/end` | Any participant (404 otherwise) ends the Jam for everyone (Kinetix-043) and is recorded in `ended_by`. Ending an ended or expired Jam changes nothing. Connected participants are told over the live socket. |
+| `GET /api/v1/jams/{id}/progress` | Participants only. Each participant's `status` (`joined`, `training`, `finished`) and recorded `exercises` with their sets: the confirmed sets of their Jam draft while they train (drafts sync each confirmed set), then their completed workout. |
+| `GET /api/v1/jams/{id}/workout` | Participants only, open Jam (410 otherwise). The routine as `{title, exercises, skipped_exercises}`: exercises the caller cannot use are listed as skipped. 404 once the creator deleted the routine. |
+| `GET /api/v1/jam-invitations/{token}` | Preview before joining: title, creator, participant count, `expires_at`, `already_joined`. 404/410/403 as above. |
+| `POST /api/v1/jam-invitations/{token}/join` | Adds the caller and returns the Jam. 404/410/403 as above. |
+
+**Each participant's own workout.** A workout started from a Jam is saved as a normal draft
+with `jam_id` (see [resumable workout drafts](#resumable-workout-drafts)); the account must
+participate in that Jam (422 otherwise) and `jam_id` cannot change once saved (409).
+Finishing the draft creates the participant's own completed workout and links their first
+one to the Jam, which then reports them as `finished`.
+
+**Own results (Kinetix-037).** Each participant records their own sets through the ordinary session-draft operations; drafts belong to the authenticated user, so one participant cannot write into another's workout, and nothing is copied to the other participants. Progress and histories attribute each result to its owner, with the usual result fields and units.
+
+**Workout history (Kinetix-039).** A Jam workout is the participant's ordinary completed workout: finishing the draft creates their own `training_session`, and the Jam only links it through `jam_participant.training_session_id`. It is listed by `GET /api/v1/sessions` and `GET /api/v1/sessions/{id}` like any other workout, only to its owner, and stays there after the Jam ends or expires.
+
+**Ending for everyone (Kinetix-043).** Ending is a separate action from finishing one's own workout. After the Jam ends nobody can join, open its workout or start a new Jam draft (422). Unfinished workouts follow a provisional DEC-06: a participant who was already training keeps their draft, can keep saving sets and finish it, and the workout stays in their history and linked to the Jam. Nothing is generated or completed for anyone. Revision `20261214_02` adds the nullable `jam.ended_by` and fills it with the creator for Jams ended before it.
+
+**Closing by itself.** When the last unfinished participant of a Jam with two or more people finishes, the Jam closes on its own (`ended_at` set, `ended_by` null) and connected sockets get a `jam` message. A Jam with only its creator stays open so friends can still join. Summaries expose `end_reason`: `ended_by_participant`, `everyone_finished`, `expired`, or null while open.
+
+**Collaborators' workouts.** `GET /api/v1/posts/{id}/collaborator-workouts` returns, for a visible post that names a Jam (`jam_id`), each participant's own completed workout: the author first, then the others in joining order, as `{person, is_author, workout}` with the full exercises and sets. Participants who never finished are left out, and other posts get 404. The app pages through them on the post's workout screen.
+
+**Live updates (Kinetix-038).** `WS /api/v1/jams/{id}/live` pushes participants' recorded results while they train, without polling or a manual refresh:
+
+1. Within 10 seconds of connecting, the client sends `{"type": "auth", "authorization": "<Authorization header value>"}` (Basic or Bearer, as for HTTP). Browsers cannot set WebSocket headers, and a first message keeps credentials out of URLs and logs.
+2. The server checks the account and Jam membership, then sends `{"type": "snapshot", "jam", "progress"}`. Clients reload from this snapshot after every (re)connection, so changes made while disconnected are not missed.
+3. After a participant's Jam draft is saved, discarded or finished, every connected participant receives `{"type": "participant", "jam_id", "participant_id", "client_session_id", "session_id", "participant"}` with that person's persisted status and sets (reps, weight, duration, distance).
+4. When someone joins or the Jam ends, sockets receive `{"type": "jam", "jam", "progress"}`.
+5. `{"type": "ping"}` is answered with `{"type": "pong"}`.
+
+Close codes: `4401` invalid or missing credentials, `4403` account denied, `4404` no such Jam or not a participant, `1013` authentication temporarily unavailable. Routes publish an event only after the change is committed, and each socket reloads the persisted values it may see with a short database session, so events never carry stale or unauthorized data. The event hub lives in the API process: production runs a single Uvicorn process, and more workers or instances need shared event infrastructure (for example Redis, or Postgres LISTEN/NOTIFY on a direct, non-pooled connection) first.
+
+**Sharing as done together.** Workout options and post workouts include `jam: {id, title, partners}` when the workout was done in a Jam (partners are the other participants). `POST /api/v1/posts` accepts an optional `jam_id`; it must be the Jam that workout belongs to (422 otherwise). Posts show `workout.jam` only when the author sent that `jam_id`, otherwise it is null. Collaborative Jam posts are public only (Kinetix-041): a post with `jam_id` and any other `visibility` gets 422 "Jam posts are always public". When other participants are warned is pending DEC-06.
+
+Revision `20261214_01` adds `jam`, `jam_participant` (indexed on `user_id`, unique
+`training_session_id`), `jam_link` (indexed on `jam_id`) and the nullable `post.jam_id`.
+
 ## Exercise catalogue and media seeding
 
 [Issue #16](https://github.com/kinetix-app/app-rest/issues/16) adds an explicit seed operation; startup and migrations never download or import exercise data. The external [exercices repository](https://github.com/kinetix-app/exercices) contains an ExerciseDB V2 export: `index.json` maps 200 provider IDs to directories, each containing `data.json`, `video.mp4` and four JPEG variants under `images/` (`360p.jpg`, `480p.jpg`, `720p.jpg`, `1080p.jpg`). The supplied snapshot totals 200 exercises and 1,000 media files. Keep this repository and its media outside the backend Git/build context, and retain its source attribution and usage terms. The seed command reads only local assets, without provider network requests.
@@ -626,7 +684,7 @@ PostgreSQL seed tests use isolated test-owned schemas. Blob integration tests cr
 ## Resumable workout drafts
 
 `PUT /api/v1/session-drafts/{client_session_id}` saves an owned snapshot with `name`,
-`routine_id`, timezone-aware `started_at`, and ordered `exercises`. Exercises include a
+`routine_id`, optional `jam_id`, timezone-aware `started_at`, and ordered `exercises`. Exercises include a
 UUID `client_id`, `exercise_id` and ordered `sets`; each set includes a UUID `client_id`,
 nullable `reps` and `weight`, and `completed`. Confirmed sets require positive repetitions
 and an explicit weight measurement. Invalid unconfirmed values are normalized to null.

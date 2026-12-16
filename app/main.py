@@ -19,6 +19,8 @@ from app.core.storage.azure import BlobStorage
 from app.core.upload_limit import UploadLimit
 from app.db.session import create_database_engine
 from app.features.accounts.upload_limit import ProfileUploadLimit
+from app.features.jams.live import JamHub
+from app.features.jams.router import live_router as jam_live_router
 from app.features.notifications.sender import CompositePushSender
 from app.features.posts.media import (
     POSTS_PATH,
@@ -42,6 +44,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         application.state.clerk_verifier = ClerkVerifier(configuration)
         application.state.push_sender = CompositePushSender.from_settings(configuration)
         application.state.blob_storage = None
+        application.state.jam_hub = JamHub()
         try:
             if configuration.azure_storage_connection_string:
                 application.state.blob_storage = BlobStorage(configuration)
@@ -89,6 +92,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         auto_error=False,
     )
     application.include_router(api_router, dependencies=[Depends(authentication)])
+    application.include_router(jam_live_router, prefix=api_router.prefix)
 
     @application.middleware("http")
     async def log_request(

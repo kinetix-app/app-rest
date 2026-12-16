@@ -23,6 +23,14 @@ class PostAuthor(BaseModel):
     has_picture: bool = False
 
 
+class WorkoutJam(BaseModel):
+    """The Jam a workout was done in, with the other people who joined it."""
+
+    id: int
+    title: str
+    partners: list[PostAuthor]
+
+
 class WorkoutSummary(BaseModel):
     """Deterministic totals of the shared completed workout."""
 
@@ -38,6 +46,9 @@ class WorkoutSummary(BaseModel):
     # Sum of reps x weight_kg over recorded sets, rounded half-up to 0.01 kg.
     total_volume_kg: Decimal
     exercises: list[str]
+    # Set when the workout was done in a Jam. On posts it appears only when the author chose
+    # to show it; in workout options it lets the composer offer that choice.
+    jam: WorkoutJam | None = None
 
 
 class WorkoutOptions(BaseModel):
@@ -64,6 +75,19 @@ class WorkoutDetail(WorkoutSummary):
     """Everything the author recorded in the shared workout, in the order it was done."""
 
     detailed_exercises: list[WorkoutExercise]
+
+
+class CollaboratorWorkout(BaseModel):
+    """One participant's own completed workout in a collaborative Jam post."""
+
+    person: PostAuthor
+    is_author: bool
+    workout: WorkoutDetail
+
+
+class CollaboratorWorkouts(BaseModel):
+    # The post author first, then the other participants who finished, in joining order.
+    items: list[CollaboratorWorkout]
 
 
 class UnsavedCustomExercise(BaseModel):
@@ -146,6 +170,18 @@ class PostResponse(BaseModel):
     comment_count: int
     liked_by_me: bool
     is_mine: bool
+
+
+class PostUpdate(BaseModel):
+    """Author edit of a published post's text; omitted fields keep their current value.
+
+    The shared workout, photos and visibility stay as published.
+    """
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    caption: str | None = Field(default=None, max_length=MAX_POST_CAPTION)
+    description: str | None = Field(default=None, max_length=MAX_POST_DESCRIPTION)
 
 
 class PostPage(BaseModel):
