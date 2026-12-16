@@ -120,6 +120,12 @@ class FcmV1Sender:
                     "friend_accepted",
                     "post_like",
                     "post_comment",
+                    "jam_invitation",
+                    "jam_ended",
+                    "league_invitation",
+                    "league_accepted",
+                    "league_round_result",
+                    "league_penalty",
                 )
                 else body,
             )

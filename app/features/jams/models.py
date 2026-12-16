@@ -74,3 +74,45 @@ jam_link = sa.Table(
     ),
 )
 sa.Index("ix_jam_link_jam_id", jam_link.c.jam_id)
+
+jam_direct_invitation = sa.Table(
+    "jam_direct_invitation",
+    Base.metadata,
+    sa.Column("id", sa.BigInteger(), primary_key=True),
+    sa.Column(
+        "jam_id",
+        sa.BigInteger(),
+        sa.ForeignKey(JAM_ID_REFERENCE, ondelete="CASCADE"),
+        nullable=False,
+    ),
+    sa.Column(
+        "inviter_id",
+        sa.BigInteger(),
+        sa.ForeignKey(USER_ID_REFERENCE, ondelete="CASCADE"),
+        nullable=False,
+    ),
+    sa.Column(
+        "recipient_id",
+        sa.BigInteger(),
+        sa.ForeignKey(USER_ID_REFERENCE, ondelete="CASCADE"),
+        nullable=False,
+    ),
+    sa.Column(
+        "status",
+        sa.String(16),
+        nullable=False,
+        comment="Values: pending, accepted, declined",
+    ),
+    sa.Column(
+        "created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()
+    ),
+    sa.Column("responded_at", sa.DateTime(timezone=True), nullable=True),
+)
+sa.Index("ix_jam_direct_invitation_recipient_id", jam_direct_invitation.c.recipient_id)
+sa.Index(
+    "uq_jam_direct_invitation_open",
+    jam_direct_invitation.c.jam_id,
+    jam_direct_invitation.c.recipient_id,
+    unique=True,
+    postgresql_where=jam_direct_invitation.c.responded_at.is_(None),
+)

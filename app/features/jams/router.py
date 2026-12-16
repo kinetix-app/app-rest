@@ -26,6 +26,7 @@ from app.features.jams.schemas import (
     JamList,
     JamProgress,
 )
+from app.features.notifications.friend_push import deliver_friend_events
 from app.features.posts.schemas import WorkoutTemplate
 
 router = APIRouter(prefix="/jams", tags=["jams"])
@@ -115,6 +116,7 @@ async def post_end(
     except JamNotFound:
         raise HTTPException(404, JAM_NOT_FOUND) from None
     publish(request, JamEvent(jam_id=jam_id, kind="jam"))
+    await deliver_friend_events(session, request)
     return result
 
 
