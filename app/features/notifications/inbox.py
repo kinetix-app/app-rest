@@ -41,14 +41,20 @@ class NotificationResponse(BaseModel):
 async def record_notification(
     session: AsyncSession,
     recipient_id: int,
-    actor_id: int,
+    actor_id: int | None,
     kind: Literal[
         "friend_request",
         "friend_accepted",
         "post_like",
         "post_comment",
         "league",
+        "league_invitation",
+        "league_accepted",
         "jam",
+        "jam_invitation",
+        "jam_ended",
+        "league_round_result",
+        "league_penalty",
     ],
     target_id: int,
     preview: str = "",
@@ -63,6 +69,12 @@ async def record_notification(
             "friend_accepted",
             "post_like",
             "post_comment",
+            "jam_invitation",
+            "jam_ended",
+            "league_invitation",
+            "league_accepted",
+            "league_round_result",
+            "league_penalty",
         ):
             session.info.setdefault("friend_push_events", []).append(
                 (recipient_id, actor_id, kind, target_id, preview[:120])

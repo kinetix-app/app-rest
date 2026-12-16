@@ -57,6 +57,13 @@ async def test_results_snapshot_acknowledgements_and_access(league_api):  # noqa
     async with sessions() as session:
         assert await pending_results(session, a, lid, now=current + timedelta(hours=1)) == first
         assert await pending_results(session, b, lid, now=current + timedelta(hours=1)) == first
+    inbox = (await client.get("/api/v1/me/notifications", auth=bob)).json()
+    assert sorted(item["target_id"] for item in inbox if item["kind"] == "league_round_result") == [
+        item["id"] for item in first
+    ]
+    detail = await client.get(f"/api/v1/leagues/results/by-id/{first[0]['id']}", auth=bob)
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["league_name"] == "test"
     p = f"/api/v1/leagues/{lid}/results"
     assert (await client.get(f"{p}/pending", auth=alice)).json() == first
     assert (await client.post(f"{p}/{first[1]['id']}/acknowledge", auth=alice)).status_code == 204

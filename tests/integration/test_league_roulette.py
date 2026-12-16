@@ -64,6 +64,15 @@ async def test_spin_reveals_same_round_choice_after_retry_edits_and_acknowledgem
     assert draw["penalty"] == original[draw["selected_index"]]
     assert (await client.post(spin, auth=bob)).json() == draw
 
+    detail = f"/api/v1/leagues/results/by-id/{shared['id']}?penalty=true"
+    assert (await client.get(detail, auth=outsider)).status_code == 404
+    for auth in (alice, bob):
+        assert (await client.get(detail, auth=auth)).json()["penalty"] == draw["penalty"]
+        inbox = (await client.get("/api/v1/me/notifications", auth=auth)).json()
+        assert [item["target_id"] for item in inbox if item["kind"] == "league_penalty"] == [
+            shared["id"]
+        ]
+
     assert (
         await client.put(f"{path}/penalty-pool", auth=alice, json={"penalties": []})
     ).status_code == 200

@@ -26,6 +26,12 @@ async def deliver_friend_events(session: AsyncSession, request: Request) -> None
                 "friend_accepted": "accepted your friend request",
                 "post_like": "liked your post",
                 "post_comment": "commented on your post",
+                "jam_invitation": "invited you to a Jam",
+                "jam_ended": "ended the Jam for everyone",
+                "league_invitation": "invited you to a league",
+                "league_accepted": "accepted your league invitation",
+                "league_round_result": "Round results are available",
+                "league_penalty": "A penalty was assigned to you",
             }[kind]
             await send_notification_to_user(
                 request.app.state.session_factory,
@@ -33,10 +39,11 @@ async def deliver_friend_events(session: AsyncSession, request: Request) -> None
                 recipient,
                 PushMessage(
                     title="Kinetix",
-                    body=f"{name or 'Someone'} {action}" + (f": {preview}" if preview else ""),
+                    body=(f"{name or 'Someone'} {action}" if actor else action)
+                    + (f": {preview}" if preview else ""),
                     data={
                         "kind": kind,
-                        "actor_id": str(actor),
+                        "actor_id": str(actor or 0),
                         "recipient_id": str(recipient),
                         "target_id": str(target),
                     },
