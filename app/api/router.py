@@ -4,6 +4,10 @@ from app.features.accounts.router import auth_router
 from app.features.accounts.router import router as accounts_router
 from app.features.goals.progress_router import router as progress_router
 from app.features.goals.router import router as objective_router
+from app.features.jams.direct_invitations_router import (
+    jam_direct_router,
+    me_jam_invitations_router,
+)
 from app.features.jams.router import invitation_router as jam_invitation_router
 from app.features.jams.router import router as jams_router
 from app.features.leagues.direct_invitations_router import (
@@ -52,5 +56,7 @@ api_router.include_router(meal_router)
 api_router.include_router(posts_router)
 api_router.include_router(friends_router)
 api_router.include_router(jams_router)
+api_router.include_router(jam_direct_router)
+api_router.include_router(me_jam_invitations_router)
 api_router.include_router(jam_invitation_router)
 api_router.include_router(people_router)

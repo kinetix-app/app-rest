@@ -74,15 +74,52 @@ async def close_rounds(session: AsyncSession, row, now: datetime):
         if options:
             snapshot["penalty_options"] = options
             snapshot["selected_penalty_index"] = randbelow(len(options))
-        await session.execute(
-            league_result.insert().values(
-                league_id=row["id"], round_id=period["id"], snapshot=snapshot
-            )
+        result_id = await session.scalar(
+            league_result.insert()
+            .values(league_id=row["id"], round_id=period["id"], snapshot=snapshot)
+            .returning(league_result.c.id)
         )
         for member_id in sorted(eligible):
             await record_notification(
-                session, int(member_id), None, "league", row["id"], row["name"]
+                session, int(member_id), None, "league_round_result", int(result_id), row["name"]
             )
+            if options and member_id in losers:
+                await record_notification(
+                    session, int(member_id), None, "league_penalty", int(result_id), row["name"]
+                )
+
+
+async def read_saved_result(session: AsyncSession, user_id: int, result_id: int, *, penalty: bool):
+    result = (
+        await session.execute(
+            sa.select(league_result.c.league_id, league_result.c.snapshot)
+            .join(league_round, league_round.c.id == league_result.c.round_id)
+            .join(league_member, league_member.c.league_id == league_result.c.league_id)
+            .where(
+                league_result.c.id == result_id,
+                league_member.c.user_id == user_id,
+                league_member.c.joined_at < league_round.c.end_at,
+                eligible_at_close(league_result.c.league_id, user_id, league_round.c.end_at),
+            )
+        )
+    ).one_or_none()
+    if result is None:
+        raise LeagueNotFound
+    league_row = await lock_league(session, user_id, result.league_id)
+    snapshot = result.snapshot
+    assignment = None
+    if penalty:
+        index = snapshot.get("selected_penalty_index")
+        if user_id not in snapshot["loser_user_ids"] or index is None:
+            raise LeagueNotFound
+        assignment = snapshot["penalty_options"][index]
+    return {
+        "league_name": league_row.name,
+        "start_at": snapshot["start_at"],
+        "end_at": snapshot["end_at"],
+        "standings": snapshot["standings"],
+        "penalty": assignment,
+    }
 
 
 async def pending_results(session: AsyncSession, user_id: int, league_id: int, now=None):

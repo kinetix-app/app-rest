@@ -12,12 +12,23 @@ from app.features.leagues.results import (
     acknowledge_result,
     list_shareable_results,
     pending_results,
+    read_saved_result,
     reveal_penalty,
 )
 from app.features.leagues.router import LeagueId
 from app.features.notifications.friend_push import deliver_friend_events
 
 router = APIRouter(prefix="/leagues", tags=["leagues"])
+
+
+@router.get("/results/by-id/{result_id}")
+async def result_detail(
+    result_id: LeagueId, user: CurrentUser, session: DatabaseSession, penalty: bool = False
+):
+    try:
+        return await read_saved_result(session, user.id, result_id, penalty=penalty)
+    except LeagueNotFound, LegacyLeagueUnavailable:
+        raise HTTPException(404, "Result not found") from None
 
 
 class RevealedPenalty(BaseModel):

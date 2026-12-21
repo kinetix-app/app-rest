@@ -122,7 +122,11 @@ class FcmV1Sender:
                     "post_comment",
                     "league_invitation",
                     "league_accepted",
+                    "league_round_result",
+                    "league_penalty",
                     "league",
+                    "jam_invitation",
+                    "jam_ended",
                 )
                 else body,
             )

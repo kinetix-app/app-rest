@@ -435,6 +435,20 @@ CREATE TABLE jam_link (
 );
 CREATE INDEX ix_jam_link_jam_id ON jam_link (jam_id);
 
+CREATE TABLE jam_direct_invitation (
+    id BIGSERIAL PRIMARY KEY,
+    jam_id BIGINT NOT NULL REFERENCES jam(id) ON DELETE CASCADE,
+    inviter_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    recipient_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    -- Values: pending, accepted, declined
+    status VARCHAR(16) NOT NULL,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
+    responded_at TIMESTAMP WITH TIME ZONE
+);
+CREATE INDEX ix_jam_direct_invitation_recipient_id ON jam_direct_invitation (recipient_id);
+CREATE UNIQUE INDEX uq_jam_direct_invitation_open
+    ON jam_direct_invitation (jam_id, recipient_id) WHERE responded_at IS NULL;
+
 -- Posts, media, likes and comments. Posts may share completed workouts or saved league results.
 CREATE TABLE post (
     id BIGSERIAL PRIMARY KEY,

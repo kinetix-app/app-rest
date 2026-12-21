@@ -50,7 +50,11 @@ async def record_notification(
         "league",
         "league_invitation",
         "league_accepted",
+        "league_round_result",
+        "league_penalty",
         "jam",
+        "jam_invitation",
+        "jam_ended",
     ],
     target_id: int,
     preview: str = "",
@@ -67,7 +71,11 @@ async def record_notification(
             "post_comment",
             "league_invitation",
             "league_accepted",
+            "league_round_result",
+            "league_penalty",
             "league",
+            "jam_invitation",
+            "jam_ended",
         ):
             session.info.setdefault("friend_push_events", []).append(
                 (recipient_id, actor_id, kind, target_id, preview[:120])
