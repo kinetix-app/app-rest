@@ -13,11 +13,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.features.leagues.calendar import materialize_rounds
 from app.features.leagues.errors import LeagueNotFound
 from app.features.leagues.membership import eligible_at_close
-from app.features.leagues.models import league_member, league_round
+from app.features.leagues.models import league, league_member, league_round
 from app.features.leagues.penalties import penalties_at
 from app.features.leagues.presentation import member_picture_urls
 from app.features.leagues.result_models import league_result
 from app.features.leagues.standings import lock_league, round_standings
+from app.features.notifications.friend_push import deliver_queued_push_events
+from app.features.notifications.inbox import record_notification
 from app.features.posts.models import post
 
 
@@ -77,6 +79,10 @@ async def close_rounds(session: AsyncSession, row, now: datetime):
                 league_id=row["id"], round_id=period["id"], snapshot=snapshot
             )
         )
+        for member_id in sorted(eligible):
+            await record_notification(
+                session, int(member_id), None, "league", row["id"], row["name"]
+            )
 
 
 async def pending_results(session: AsyncSession, user_id: int, league_id: int, now=None):
@@ -283,3 +289,41 @@ async def list_shareable_results(
     except Exception:
         await session.rollback()
         raise
+
+
+async def close_due_rounds_once(session_factory, push_sender, now: datetime | None = None) -> None:
+    """Materialize and close any elapsed league rounds so notifications deliver proactively."""
+    current = now or datetime.now(UTC)
+    async with session_factory() as read_session:
+        league_ids = (
+            await read_session.scalars(
+                sa.select(league.c.id).where(league.c.timezone.is_not(None)).order_by(league.c.id)
+            )
+        ).all()
+
+    for league_id in league_ids:
+        events: list[tuple[int, int | None, str, int, str]] = []
+        async with session_factory() as session:
+            try:
+                row = (
+                    (
+                        await session.execute(
+                            sa.select(league)
+                            .where(league.c.id == league_id)
+                            .with_for_update(skip_locked=True)
+                        )
+                    )
+                    .mappings()
+                    .one_or_none()
+                )
+                if row is None:
+                    await session.rollback()
+                    continue
+                await close_rounds(session, row, current)
+                events = session.info.pop("friend_push_events", [])
+                await session.commit()
+            except Exception:
+                await session.rollback()
+                continue
+        if events:
+            await deliver_queued_push_events(events, session_factory, push_sender)

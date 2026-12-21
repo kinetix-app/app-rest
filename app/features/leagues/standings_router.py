@@ -4,7 +4,7 @@ from collections.abc import Awaitable
 from datetime import date
 from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 
 from app.core.auth.dependencies import CurrentUser
 from app.db.session import DatabaseSession
@@ -25,6 +25,7 @@ from app.features.leagues.standings_schemas import (
     StandingsPage,
     StandingsPageQuery,
 )
+from app.features.notifications.friend_push import deliver_friend_events
 
 router = APIRouter(
     prefix="/leagues",
@@ -67,9 +68,11 @@ async def standings(league_id: LeagueId, user: CurrentUser, session: DatabaseSes
     },
 )
 async def standings_rounds(
-    league_id: LeagueId, user: CurrentUser, session: DatabaseSession
+    league_id: LeagueId, request: Request, user: CurrentUser, session: DatabaseSession
 ) -> RoundCatalog:
-    return await _league_read(get_round_catalog(session, user.id, league_id))
+    catalog = await _league_read(get_round_catalog(session, user.id, league_id))
+    await deliver_friend_events(session, request)
+    return catalog
 
 
 @router.get(

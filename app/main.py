@@ -1,3 +1,5 @@
+import asyncio
+import contextlib
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -21,6 +23,7 @@ from app.db.session import create_database_engine
 from app.features.accounts.upload_limit import ProfileUploadLimit
 from app.features.jams.live import JamHub
 from app.features.jams.router import live_router as jam_live_router
+from app.features.leagues.results import close_due_rounds_once
 from app.features.notifications.sender import CompositePushSender
 from app.features.posts.media import (
     POSTS_PATH,
@@ -45,11 +48,32 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         application.state.push_sender = CompositePushSender.from_settings(configuration)
         application.state.blob_storage = None
         application.state.jam_hub = JamHub()
+        round_closer_task: asyncio.Task[None] | None = None
+
+        async def _close_rounds_loop() -> None:
+            while True:
+                try:
+                    await close_due_rounds_once(
+                        application.state.session_factory,
+                        application.state.push_sender,
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    logger.warning("Background league round closure failed")
+                await asyncio.sleep(60)
+
         try:
             if configuration.azure_storage_connection_string:
                 application.state.blob_storage = BlobStorage(configuration)
+            if configuration.app_env != "test":
+                round_closer_task = asyncio.create_task(_close_rounds_loop())
             yield
         finally:
+            if round_closer_task is not None:
+                round_closer_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await round_closer_task
             try:
                 await application.state.push_sender.close()
             finally:

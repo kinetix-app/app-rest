@@ -529,6 +529,20 @@ CREATE TABLE league_invitation (
     expires_at TIMESTAMP WITH TIME ZONE NOT NULL
 );
 
+CREATE TABLE league_direct_invitation (
+    id BIGSERIAL PRIMARY KEY,
+    league_id BIGINT NOT NULL REFERENCES league(id) ON DELETE CASCADE,
+    inviter_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    recipient_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    -- Values: pending, accepted, declined
+    status VARCHAR(16) NOT NULL,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
+    responded_at TIMESTAMP WITH TIME ZONE
+);
+CREATE INDEX ix_league_direct_invitation_recipient_id ON league_direct_invitation (recipient_id);
+CREATE UNIQUE INDEX uq_league_direct_invitation_open
+    ON league_direct_invitation (league_id, recipient_id) WHERE responded_at IS NULL;
+
 -- One credit per league and source session; the round controls the local-day cap.
 CREATE TABLE league_score (
     league_id BIGINT NOT NULL,

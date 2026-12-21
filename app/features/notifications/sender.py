@@ -120,6 +120,9 @@ class FcmV1Sender:
                     "friend_accepted",
                     "post_like",
                     "post_comment",
+                    "league_invitation",
+                    "league_accepted",
+                    "league",
                 )
                 else body,
             )

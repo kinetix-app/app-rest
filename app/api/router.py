@@ -6,6 +6,10 @@ from app.features.goals.progress_router import router as progress_router
 from app.features.goals.router import router as objective_router
 from app.features.jams.router import invitation_router as jam_invitation_router
 from app.features.jams.router import router as jams_router
+from app.features.leagues.direct_invitations_router import (
+    league_direct_router,
+    me_league_invitations_router,
+)
 from app.features.leagues.penalties_router import router as league_penalties_router
 from app.features.leagues.results_router import router as league_results_router
 from app.features.leagues.router import invitation_router
@@ -29,6 +33,8 @@ api_router = APIRouter(prefix="/api/v1")
 api_router.include_router(inbox_router)
 
 api_router.include_router(leagues_router)
+api_router.include_router(league_direct_router)
+api_router.include_router(me_league_invitations_router)
 api_router.include_router(league_penalties_router)
 api_router.include_router(league_results_router)
 api_router.include_router(league_standings_router)

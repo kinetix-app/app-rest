@@ -2,7 +2,7 @@
 
 from datetime import datetime
 
-from fastapi import APIRouter, HTTPException, Response
+from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel
 
 from app.core.auth.dependencies import CurrentUser
@@ -15,6 +15,7 @@ from app.features.leagues.results import (
     reveal_penalty,
 )
 from app.features.leagues.router import LeagueId
+from app.features.notifications.friend_push import deliver_friend_events
 
 router = APIRouter(prefix="/leagues", tags=["leagues"])
 
@@ -45,13 +46,15 @@ class LeagueRoundResultItem(BaseModel):
     },
 )
 async def saved_results(
-    league_id: LeagueId, user: CurrentUser, session: DatabaseSession
+    league_id: LeagueId, request: Request, user: CurrentUser, session: DatabaseSession
 ) -> list[LeagueRoundResultItem]:
     try:
-        return [
+        items = [
             LeagueRoundResultItem.model_validate(item)
             for item in await list_shareable_results(session, user.id, league_id)
         ]
+        await deliver_friend_events(session, request)
+        return items
     except LeagueNotFound:
         raise HTTPException(404, "League not found") from None
     except LegacyLeagueUnavailable:
@@ -65,9 +68,13 @@ async def saved_results(
         409: {"description": "League calendar requires migration"},
     },
 )
-async def pending(league_id: LeagueId, user: CurrentUser, session: DatabaseSession):
+async def pending(
+    league_id: LeagueId, request: Request, user: CurrentUser, session: DatabaseSession
+):
     try:
-        return await pending_results(session, user.id, league_id)
+        results = await pending_results(session, user.id, league_id)
+        await deliver_friend_events(session, request)
+        return results
     except LeagueNotFound:
         raise HTTPException(404, "League not found") from None
     except LegacyLeagueUnavailable:
