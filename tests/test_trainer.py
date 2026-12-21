@@ -164,7 +164,15 @@ async def test_analyze_calls_openai_and_persists():
     with (
         patch("app.features.trainer.router.metrics_for", new=AsyncMock(return_value={})),
         patch("app.features.trainer.router.httpx.AsyncClient", return_value=fake_client),
+        patch(
+            "app.features.trainer.router.ensure_agent_answer_allowed", new=AsyncMock()
+        ) as check_quota,
+        patch(
+            "app.features.trainer.router.record_agent_answer_usage",
+            new=AsyncMock(return_value=True),
+        ) as record_quota,
     ):
+        session.add = MagicMock()
         session.refresh = AsyncMock()
         res = await analyze(
             Input(question="weight_loss", language="es", timezone="UTC", request_id=uuid4()),
@@ -173,4 +181,100 @@ async def test_analyze_calls_openai_and_persists():
             req_bad_tz,
         )
     assert res["answer"]["assessment"] == "Too many calories."
+    check_quota.assert_awaited_once()
+    record_quota.assert_awaited_once()
     session.commit.assert_awaited()
+
+
+@pytest.mark.anyio
+async def test_analyze_rejects_free_user_when_agent_limit_reached():
+    from fastapi import HTTPException
+
+    from app.features.subscriptions.service import AgentAnswerLimitReachedError
+
+    session = AsyncMock()
+    session.scalar.return_value = None
+    req = SimpleNamespace(
+        app=SimpleNamespace(
+            state=SimpleNamespace(
+                settings=SimpleNamespace(
+                    openai_api_key=SimpleNamespace(get_secret_value=lambda: "sk-test"),
+                    openai_model="gpt-5.6-luna",
+                    free_agent_answers_lifetime=1,
+                )
+            )
+        )
+    )
+    with (
+        patch(
+            "app.features.trainer.router.ensure_agent_answer_allowed",
+            new=AsyncMock(side_effect=AgentAnswerLimitReachedError),
+        ),
+        patch("app.features.trainer.router.httpx.AsyncClient") as client_cls,
+        pytest.raises(HTTPException) as err,
+    ):
+        await analyze(
+            Input(question="weight_loss", language="en", timezone="UTC", request_id=uuid4()),
+            SimpleNamespace(id=1),
+            session,
+            req,
+        )
+    assert err.value.status_code == 402
+    assert err.value.detail["code"] == "agent_answer_limit_reached"
+    client_cls.assert_not_called()
+
+
+@pytest.mark.anyio
+async def test_agent_answer_quota_free_vs_premium():
+    from datetime import UTC, datetime
+
+    from app.features.subscriptions.service import (
+        AgentAnswerLimitReachedError,
+        ensure_agent_answer_allowed,
+        record_agent_answer_usage,
+    )
+
+    now = datetime(2026, 12, 21, 12, 0, tzinfo=UTC)
+    settings = SimpleNamespace(free_agent_answers_lifetime=2)
+    free_row = SimpleNamespace(
+        plan="free",
+        premium_period_ends_at=None,
+        cancel_at_period_end=False,
+        free_period_started_at=now,
+        free_form_checks_used=0,
+        free_agent_answers_used=1,
+        updated_at=now,
+    )
+    session = AsyncMock()
+
+    with patch(
+        "app.features.subscriptions.service._get_or_create_for_update",
+        new=AsyncMock(return_value=free_row),
+    ):
+        await ensure_agent_answer_allowed(session, 1, settings, clock=lambda: now)
+        counted = await record_agent_answer_usage(session, 1, settings, clock=lambda: now)
+        assert counted is True
+        assert free_row.free_agent_answers_used == 2
+
+        with pytest.raises(AgentAnswerLimitReachedError):
+            await ensure_agent_answer_allowed(session, 1, settings, clock=lambda: now)
+        with pytest.raises(AgentAnswerLimitReachedError):
+            await record_agent_answer_usage(session, 1, settings, clock=lambda: now)
+
+    premium_row = SimpleNamespace(
+        plan="premium",
+        premium_period_ends_at=datetime(2027, 1, 20, 12, 0, tzinfo=UTC),
+        cancel_at_period_end=False,
+        free_period_started_at=None,
+        free_form_checks_used=0,
+        free_agent_answers_used=2,
+        updated_at=now,
+    )
+    with patch(
+        "app.features.subscriptions.service._get_or_create_for_update",
+        new=AsyncMock(return_value=premium_row),
+    ):
+        await ensure_agent_answer_allowed(session, 1, settings, clock=lambda: now)
+        counted = await record_agent_answer_usage(session, 1, settings, clock=lambda: now)
+        assert counted is False
+        assert premium_row.free_agent_answers_used == 2

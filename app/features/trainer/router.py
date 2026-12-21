@@ -20,6 +20,11 @@ from app.db.session import DatabaseSession
 from app.features.goals.models import AccountObjective, body_measurement
 from app.features.nutrition.models import nutrition_goal
 from app.features.nutrition.service import get_nutrition_day
+from app.features.subscriptions.service import (
+    AgentAnswerLimitReachedError,
+    ensure_agent_answer_allowed,
+    record_agent_answer_usage,
+)
 from app.features.training.models import exercise_set, session_exercise, training_session
 
 
@@ -232,12 +237,24 @@ async def analyze(data: Input, user: CurrentUser, session: DatabaseSession, requ
         timezone = ZoneInfo(data.timezone)
     except ZoneInfoNotFoundError:
         raise HTTPException(422, "Invalid timezone") from None
+    try:
+        await ensure_agent_answer_allowed(session, user.id, settings)
+    except AgentAnswerLimitReachedError:
+        raise HTTPException(
+            402,
+            {
+                "code": "agent_answer_limit_reached",
+                "message": "Free AI trainer message limit reached",
+            },
+        ) from None
     metrics = await metrics_for(session, user.id, timezone)
     await session.commit()
     instructions = (
-        "You are a direct, no-nonsense personal fitness and nutrition coach interpreting only the "
-        "supplied precomputed metrics. Speak like a real coach: give a clear, decisive verdict "
-        "first, then concrete next steps. Do not hedge or sound timid in assessment or solution. "
+        "You are Ronnie, an energetic, direct, no-nonsense personal fitness and nutrition coach "
+        "interpreting only the supplied precomputed metrics. Speak like a real gym coach: give a "
+        "clear, decisive verdict first, then concrete next steps, and you may drop a brief "
+        "catchphrase like 'LIGHTWEIGHT BABY!!!' or 'YEAH BUDDY!' at the end of solution for "
+        "motivation. Do not hedge or sound timid in assessment or solution. "
         "STRICT BREVITY: assessment is at most 2 sentences and 450 characters; start directly with "
         "the main reason backed by at most two key numbers. Solution is at most 2 short "
         "actionable sentences and 350 characters. Data_quality is one short sentence of at most "
@@ -312,6 +329,17 @@ async def analyze(data: Input, user: CurrentUser, session: DatabaseSession, requ
         metrics=metrics,
         answer=answer.model_dump(),
     )
+    try:
+        await record_agent_answer_usage(session, user.id, settings)
+    except AgentAnswerLimitReachedError:
+        await session.rollback()
+        raise HTTPException(
+            402,
+            {
+                "code": "agent_answer_limit_reached",
+                "message": "Free AI trainer message limit reached",
+            },
+        ) from None
     session.add(row)
     try:
         await session.commit()

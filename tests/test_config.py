@@ -109,3 +109,39 @@ def test_max_image_upload_mb_defaults_and_bounds():
                 database_url="postgresql://user:test@db/name",
                 max_image_upload_mb=invalid,
             )
+
+
+def test_subscription_settings_defaults_and_bounds():
+    from decimal import Decimal
+
+    defaults = Settings(_env_file=None, database_url="postgresql://user:test@db/name")
+    assert defaults.free_form_checks_per_30_days == 3
+    assert defaults.free_agent_answers_lifetime == 1
+    assert defaults.premium_price_eur == Decimal("4.99")
+
+    custom = Settings(
+        _env_file=None,
+        database_url="postgresql://user:test@db/name",
+        free_form_checks_per_30_days=0,
+        free_agent_answers_lifetime=999,
+        premium_price_eur=Decimal("12.50"),
+    )
+    assert custom.free_form_checks_per_30_days == 0
+    assert custom.free_agent_answers_lifetime == 999
+    assert custom.premium_price_eur == Decimal("12.50")
+
+    for field, invalid_values in (
+        ("free_form_checks_per_30_days", (-1, 1000)),
+        ("free_agent_answers_lifetime", (-1, 1000)),
+        (
+            "premium_price_eur",
+            (Decimal("0"), Decimal("-1.00"), Decimal("10000.00"), Decimal("4.999")),
+        ),
+    ):
+        for invalid in invalid_values:
+            with pytest.raises(ValidationError):
+                Settings(
+                    _env_file=None,
+                    database_url="postgresql://user:test@db/name",
+                    **{field: invalid},
+                )

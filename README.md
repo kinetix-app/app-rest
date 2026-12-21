@@ -8,6 +8,7 @@ explicit goal acceptance. See [recommendation policy and scientific sources](doc
 
 The [onboarding contract](docs/onboarding.md) separates a complete profile and selected objective from an optional manual nutrition target.
 [Body progress](docs/features/goals.md) provides dated measurements and a private weight target for the selected objective.
+[Subscriptions and Free usage metering](docs/features/subscriptions.md) manage the first-run product tour, rolling 30-day AI form-check allowance, and mock Premium subscription lifecycle.
 
 FastAPI backend for Kinetix, the React Native fitness application. The product connects goals, nutrition and workout/activity records with shared training, social participation, FriendsLeague, reusable community content and AI coaching.
 
@@ -139,6 +140,9 @@ The factory loads and validates one settings object. Database resources are crea
 | `SONAR_TOKEN` | Local SonarQube authentication token; required by `scripts/sonar-scan.sh` |
 | `SONAR_CLOUD_TOKEN` | Optional SonarCloud token used by the `sonarqube-issues` skill |
 | `SONAR_ORGANIZATION` | SonarCloud organization key used by the `sonarqube-issues` skill; defaults to `kinetix-app` in `.env.example` |
+| `FREE_FORM_CHECKS_PER_30_DAYS` | Free AI form-check allowance per 30-day rolling window; default `3` (`0..999`) |
+| `FREE_AGENT_ANSWERS_LIFETIME` | Free AI agent-answer lifetime allowance; default `1` (`0..999`) |
+| `PREMIUM_PRICE_EUR` | Mock Premium monthly price in EUR (2 decimals); default `4.99` (`> 0`, `<= 9999.99`) |
 
 Percent-encode reserved characters in URI credentials. Keep both development URIs aligned with the local PostgreSQL credentials. If you change the host port, update `DATABASE_URL` too. Compose maps `DATABASE_COMPOSE_URL` into the API container as `DATABASE_URL`.
 
