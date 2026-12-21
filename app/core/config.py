@@ -2,6 +2,7 @@
 
 import json
 from dataclasses import dataclass
+from decimal import Decimal
 from math import ceil
 from typing import Literal, Self
 from urllib.parse import urlsplit
@@ -88,6 +89,12 @@ class Settings(DatabaseSettings):
 
     fcm_service_account_json: SecretStr | None = None
     push_timeout_seconds: float = Field(default=10, gt=0, le=60)
+
+    free_form_checks_per_30_days: int = Field(default=3, ge=0, le=999)
+    free_agent_answers_lifetime: int = Field(default=1, ge=0, le=999)
+    premium_price_eur: Decimal = Field(
+        default=Decimal("4.99"), gt=0, le=Decimal("9999.99"), decimal_places=2
+    )
 
     @field_validator(
         "auth_mode",

@@ -577,3 +577,33 @@ CREATE TABLE in_app_notification (
 );
 
 CREATE INDEX ix_in_app_notification_user_id ON in_app_notification (user_id);
+
+-- Account-scoped subscription plan, Free quota usage, and onboarding tour state.
+CREATE TABLE user_subscriptions (
+    user_id BIGINT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    -- Values: free, premium
+    plan VARCHAR(16) NOT NULL DEFAULT 'free',
+    premium_started_at TIMESTAMP WITH TIME ZONE,
+    premium_period_ends_at TIMESTAMP WITH TIME ZONE,
+    cancel_at_period_end BOOLEAN NOT NULL DEFAULT FALSE,
+    free_period_started_at TIMESTAMP WITH TIME ZONE,
+    free_form_checks_used INTEGER NOT NULL DEFAULT 0,
+    free_agent_answers_used INTEGER NOT NULL DEFAULT 0,
+    -- Values: pending, completed, dismissed
+    tour_status VARCHAR(16) NOT NULL DEFAULT 'pending',
+    tour_updated_at TIMESTAMP WITH TIME ZONE,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL
+);
+
+-- Idempotent form-check usage ledger per user and attempt.
+CREATE TABLE form_check_usage_events (
+    id BIGSERIAL PRIMARY KEY,
+    user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    attempt_id VARCHAR(64) NOT NULL,
+    counted BOOLEAN NOT NULL,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
+    UNIQUE (user_id, attempt_id)
+);
+
+CREATE INDEX ix_form_check_usage_events_user_id ON form_check_usage_events (user_id);

@@ -13,6 +13,7 @@ Update the relevant page whenever a feature changes.
 | Posts | Persistence only; no social API/business rules. |
 | [FriendsLeague](leagues.md) | Authenticated membership/invitations, fixed integer scoring, round/general standings, persisted results and member acknowledgements. |
 | Jams | Create a Jam on a routine, share friends-only links valid while it is open (24 h max), join, start the shared workout and link each participant's completed workout. See the [README](../../README.md#jams-kinetix-035). |
+| [Subscriptions](subscriptions.md) | First-run product tour state, rolling 30-day Free AI form-check metering, lifetime Free agent-answer quota, and mock Premium lifecycle. |
 | [Training](training.md) | Catalogue/routines, completed sessions, idempotency, resumable drafts, history and media seeding are implemented. |
 
 The [backend README](../../README.md) remains the source for setup and runtime commands.

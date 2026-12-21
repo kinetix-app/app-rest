@@ -23,6 +23,7 @@ from app.features.nutrition.router import (
 )
 from app.features.posts.router import router as posts_router
 from app.features.social.router import friends_router, people_router
+from app.features.subscriptions.router import router as subscriptions_router
 from app.features.training.router import router as training_router
 
 api_router = APIRouter(prefix="/api/v1")
@@ -34,6 +35,7 @@ api_router.include_router(league_results_router)
 api_router.include_router(league_standings_router)
 api_router.include_router(invitation_router)
 api_router.include_router(accounts_router)
+api_router.include_router(subscriptions_router)
 api_router.include_router(notifications_router)
 api_router.include_router(auth_router)
 api_router.include_router(objective_router)
