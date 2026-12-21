@@ -13,24 +13,36 @@ Inject these values into the API and catalogue seed jobs using the hosting platf
 secret store. The GitHub migration job only needs database credentials and TLS
 configuration. It can use a separate PostgreSQL role with schema-change privileges.
 
-| Secret | Value |
-| --- | --- |
-| `DATABASE_URL` | PostgreSQL connection URI, for example `postgresql://USER:ENCODED_PASSWORD@DB_HOST:5432/DB_NAME?sslmode=verify-full`. Percent-encode reserved characters in credentials. For `verify-full`, mount the provider's CA bundle and set `PGSSLROOTCERT` to its readable path in the API and catalogue seed jobs. |
-| `AZURE_STORAGE_CONNECTION_STRING` | Azure Blob SDK connection string, for example `DefaultEndpointsProtocol=https;AccountName=ACCOUNT;AccountKey=KEY;EndpointSuffix=core.windows.net`. |
-| `CLERK_SECRET_KEY` | Backend secret from the production Clerk instance. |
+| Secret | Required | Value |
+| --- | --- | --- |
+| `DATABASE_URL` | Yes | PostgreSQL connection URI, for example `postgresql://USER:ENCODED_PASSWORD@DB_HOST:5432/DB_NAME?sslmode=verify-full`. Percent-encode reserved characters in credentials. For `verify-full`, mount the provider's CA bundle and set `PGSSLROOTCERT` to its readable path in the API and catalogue seed jobs. |
+| `AZURE_STORAGE_CONNECTION_STRING` | Yes | Azure Blob SDK connection string, for example `DefaultEndpointsProtocol=https;AccountName=ACCOUNT;AccountKey=KEY;EndpointSuffix=core.windows.net`. |
+| `CLERK_SECRET_KEY` | Yes | Backend secret from the production Clerk instance. |
+| `OPENAI_API_KEY` | For `trAIner` | OpenAI API key used by `POST /api/v1/me/trainer/analyze`. If omitted, the API boots normally and `trAIner` returns `503 Trainer is not configured`. |
+| `FCM_SERVICE_ACCOUNT_JSON` | For Android push | Raw JSON string of the Firebase Cloud Messaging service account (`project_id`, `client_email`, `private_key`). If omitted, push delivery is disabled while in-app notifications still work. |
 
 Set the following regular environment variables.
 
-| Setting | Production value |
-| --- | --- |
-| `APP_ENV` | `production` |
-| `CLERK_ISSUER` | HTTPS origin of the production Clerk instance |
-| `AZURE_STORAGE_MEDIA_BASE_URL` | HTTPS account or delivery root reachable by the client, before the container name |
-| `AZURE_STORAGE_LOCAL_PUBLIC_READ` | `false` |
-| `AZURE_STORAGE_CONTAINER` | Exercise catalogue container, defaults to `exercises` |
-| `AZURE_STORAGE_PROFILE_CONTAINER` | Private profile, routine and league pictures container, defaults to `profile-pictures` |
-| `AZURE_STORAGE_POST_CONTAINER` | Private post media container, defaults to `post-media` |
-| `CORS_ALLOWED_ORIGINS` | JSON array of permitted browser origins, when a browser frontend is deployed |
+| Setting | Default | Production value |
+| --- | --- | --- |
+| `APP_ENV` | `development` | `production` (required; forbids `AUTH_MODE=basic` and public local blobs) |
+| `AUTH_MODE` | `clerk` in prod | `clerk` (default when `APP_ENV=production`) |
+| `CLERK_ISSUER` | — | HTTPS origin of the production Clerk instance (required in production) |
+| `CLERK_AUTHORIZED_PARTIES` | `[]` | Optional JSON array of allowed Clerk `azp` origins |
+| `CLERK_AUDIENCE` | — | Optional expected JWT `aud` claim |
+| `AZURE_STORAGE_MEDIA_BASE_URL` | — | HTTPS account or delivery root reachable by the client, before the container name (required whenever `AZURE_STORAGE_CONNECTION_STRING` is set) |
+| `AZURE_STORAGE_LOCAL_PUBLIC_READ` | `false` | `false` (must be `false` in production) |
+| `AZURE_STORAGE_CONTAINER` | `exercises` | Exercise catalogue container |
+| `AZURE_STORAGE_PROFILE_CONTAINER` | `profile-pictures` | Private profile, routine and league pictures container |
+| `AZURE_STORAGE_POST_CONTAINER` | `post-media` | Private post media container |
+| `CORS_ALLOWED_ORIGINS` | `["http://localhost:8081"]` | JSON array of permitted browser origins, when a browser frontend is deployed |
+| `OPENAI_MODEL` | `gpt-5.6-luna` | OpenAI model used by `trAIner` |
+| `FREE_FORM_CHECKS_PER_30_DAYS` | `3` | Free-tier AI form-check allowance per rolling 30-day window (`0..999`) |
+| `FREE_AGENT_ANSWERS_LIFETIME` | `1` | Free-tier `trAIner` lifetime message allowance (`0..999`; Premium is unlimited) |
+| `PREMIUM_PRICE_EUR` | `4.99` | Display price in EUR returned by `/api/v1/me/subscription` (`> 0`, max 2 decimals) |
+| `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR`, or `CRITICAL` |
+| `DATABASE_TIMEOUT_SECONDS` | `2` | PostgreSQL connect timeout in seconds (`0 < x <= 30`) |
+| `PUSH_TIMEOUT_SECONDS` | `10` | FCM HTTP timeout in seconds (`0 < x <= 60`) |
 
 See the [authentication runbook](authentication.md) for Clerk configuration.
 
@@ -83,6 +95,44 @@ The validation step checks the local export without contacting either service.
 The import uploads media first, then writes catalogue records in one database
 transaction. Reruns reuse matching blobs and update the existing imported rows.
 Verify a seeded image and video from the deployed client.
+
+### Seed `trAIner` demo accounts (optional)
+
+To demonstrate each `trAIner` coaching use case on designated production or staging demo
+accounts (after the food and exercise catalogues are seeded and the demo user(s) have
+signed in at least once), you can use the production-flagged mirror of the POC script
+against the configured `DATABASE_URL`:
+
+```sh
+# 1. Validate connection, user IDs, and catalog prerequisites without writing:
+python scripts/seed_trainer_prod_demo.py \
+  --weight-loss-user-id <USER_ID_1> \
+  --muscle-gain-user-id <USER_ID_2> \
+  --dry-run
+
+# 2. Seed one or both demo accounts (requires explicit --production confirmation):
+python scripts/seed_trainer_prod_demo.py \
+  --weight-loss-user-id <USER_ID_1> \
+  --muscle-gain-user-id <USER_ID_2> \
+  --production
+```
+
+You can also run the individual single-scenario scripts directly with `--database-url`:
+
+```sh
+# Weight-loss coaching scenario (calorie surplus, rising weight, sparse workouts)
+python scripts/seed_trainer_weight_loss.py \
+  --user-id <USER_ID> \
+  --database-url "$DATABASE_URL"
+
+# Muscle-gain coaching scenario (calorie/protein deficit, declining weight, low gym volume)
+python scripts/seed_trainer_muscle_gain.py \
+  --user-id <USER_ID> \
+  --database-url "$DATABASE_URL"
+```
+
+All scripts read `DATABASE_URL` (or `--database-url`) and only replace the target demo
+user's last 30 days of meals, goals, body measurements, and workouts.
 
 ## Blob URLs and client access
 

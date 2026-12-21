@@ -33,6 +33,10 @@ class FormCheckLimitReachedError(Exception):
     """Raised when a Free user attempts to consume a form check with zero remaining allowance."""
 
 
+class AgentAnswerLimitReachedError(Exception):
+    """Raised when a Free user attempts an AI trainer analysis with zero remaining allowance."""
+
+
 def utc_now() -> datetime:
     return datetime.now(UTC)
 
@@ -294,6 +298,49 @@ async def consume_form_check(
         counted=True,
         subscription=build_subscription_response(row, settings, now),
     )
+
+
+async def ensure_agent_answer_allowed(
+    session: AsyncSession,
+    user_id: int,
+    settings: Settings,
+    clock: Clock = utc_now,
+) -> None:
+    """Verify the user has remaining AI trainer allowance (always allowed on Premium)."""
+    now = _normalize_utc(clock())
+    row = await _get_or_create_for_update(session, user_id, now)
+    reconcile_subscription(row, now)
+    if row.plan == "premium":
+        await session.commit()
+        return
+    remaining = max(0, settings.free_agent_answers_lifetime - row.free_agent_answers_used)
+    await session.commit()
+    if remaining <= 0:
+        raise AgentAnswerLimitReachedError
+
+
+async def record_agent_answer_usage(
+    session: AsyncSession,
+    user_id: int,
+    settings: Settings,
+    clock: Clock = utc_now,
+) -> bool:
+    """Atomically increment Free AI trainer usage inside the caller's open transaction.
+
+    Returns True when a Free-tier answer was counted, False for Premium accounts.
+    Does not commit; callers commit alongside persisting the analysis row.
+    """
+    now = _normalize_utc(clock())
+    row = await _get_or_create_for_update(session, user_id, now)
+    reconcile_subscription(row, now)
+    if row.plan == "premium":
+        return False
+    remaining = max(0, settings.free_agent_answers_lifetime - row.free_agent_answers_used)
+    if remaining <= 0:
+        raise AgentAnswerLimitReachedError
+    row.free_agent_answers_used += 1
+    row.updated_at = now
+    return True
 
 
 async def update_tour_status(
