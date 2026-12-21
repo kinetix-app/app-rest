@@ -605,3 +605,15 @@ CREATE TABLE in_app_notification (
 );
 
 CREATE INDEX ix_in_app_notification_user_id ON in_app_notification (user_id);
+
+CREATE TABLE trainer_analysis (
+    id BIGSERIAL PRIMARY KEY,
+    user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    request_id UUID NOT NULL,
+    question VARCHAR(30) NOT NULL,
+    language VARCHAR(2) NOT NULL,
+    metrics JSONB NOT NULL,
+    answer JSONB NOT NULL,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
+    UNIQUE (user_id, request_id)
+);

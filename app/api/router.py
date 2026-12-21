@@ -31,10 +31,12 @@ from app.features.nutrition.router import (
 )
 from app.features.posts.router import router as posts_router
 from app.features.social.router import friends_router, people_router
+from app.features.trainer.router import router as trainer_router
 from app.features.training.router import router as training_router
 
 api_router = APIRouter(prefix="/api/v1")
 api_router.include_router(inbox_router)
+api_router.include_router(trainer_router)
 
 api_router.include_router(leagues_router)
 api_router.include_router(league_direct_router)
