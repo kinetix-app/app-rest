@@ -674,3 +674,31 @@ async def test_main_shutdown_and_round_closer_loop():
     application.state.push_sender.close.assert_awaited_once()
     application.state.blob_storage.close.assert_awaited_once()
     application.state.engine.dispose.assert_awaited_once()
+
+
+@pytest.mark.anyio
+async def test_read_saved_result_paths():
+    session = AsyncMock()
+    session.execute.return_value = Mock(one_or_none=Mock(return_value=None))
+    with pytest.raises(LeagueNotFound):
+        await league_results.read_saved_result(session, 1, 99, penalty=False)
+
+    snapshot = {
+        "start_at": "2026-12-01T00:00:00Z",
+        "end_at": "2026-12-07T23:59:59Z",
+        "standings": [{"user_id": 1, "score": "100", "position": 1}],
+        "loser_user_ids": [1],
+        "penalty_options": ["50 burpees"],
+        "selected_penalty_index": 0,
+    }
+    session.execute.return_value = Mock(
+        one_or_none=Mock(return_value=SimpleNamespace(league_id=5, snapshot=snapshot))
+    )
+    with patch(
+        "app.features.leagues.results.lock_league",
+        new_callable=AsyncMock,
+        return_value=SimpleNamespace(name="Alpha"),
+    ):
+        res = await league_results.read_saved_result(session, 1, 7, penalty=True)
+    assert res["league_name"] == "Alpha"
+    assert res["penalty"] == "50 burpees"
