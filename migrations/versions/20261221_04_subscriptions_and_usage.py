@@ -1,14 +1,14 @@
 """Add user_subscriptions and form_check_usage_events tables.
 
-Revision ID: 20261221_01
-Revises: 20261216_01
+Revision ID: 20261221_04
+Revises: 20261221_03
 """
 
 import sqlalchemy as sa
 from alembic import op
 
-revision = "20261221_01"
-down_revision = "20261216_01"
+revision = "20261221_04"
+down_revision = "20261221_03"
 branch_labels = None
 depends_on = None
 
