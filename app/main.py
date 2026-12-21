@@ -1,3 +1,5 @@
+import asyncio
+import contextlib
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -21,6 +23,7 @@ from app.db.session import create_database_engine
 from app.features.accounts.upload_limit import ProfileUploadLimit
 from app.features.jams.live import JamHub
 from app.features.jams.router import live_router as jam_live_router
+from app.features.leagues.results import close_due_rounds_once
 from app.features.notifications.sender import CompositePushSender
 from app.features.posts.media import (
     POSTS_PATH,
@@ -31,9 +34,38 @@ from app.features.posts.media import (
 logger = logging.getLogger("kinetix.requests")
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
-    configuration = settings if settings is not None else Settings()
+async def _close_rounds_loop(application: FastAPI) -> None:
+    while True:
+        try:
+            await close_due_rounds_once(
+                application.state.session_factory,
+                application.state.push_sender,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.warning("Background league round closure failed")
+        await asyncio.sleep(60)
 
+
+async def _shutdown_application(
+    application: FastAPI, round_closer_task: asyncio.Task[None] | None
+) -> None:
+    if round_closer_task is not None:
+        round_closer_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await round_closer_task
+    try:
+        await application.state.push_sender.close()
+    finally:
+        try:
+            if application.state.blob_storage is not None:
+                await application.state.blob_storage.close()
+        finally:
+            await application.state.engine.dispose()
+
+
+def _create_lifespan(configuration: Settings):
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         configure_logging(configuration.log_level)
@@ -43,23 +75,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         application.state.session_factory = async_sessionmaker(engine, expire_on_commit=False)
         application.state.clerk_verifier = ClerkVerifier(configuration)
         application.state.push_sender = CompositePushSender.from_settings(configuration)
-        application.state.blob_storage = None
+        application.state.blob_storage = (
+            BlobStorage(configuration) if configuration.azure_storage_connection_string else None
+        )
         application.state.jam_hub = JamHub()
+        round_closer_task = (
+            asyncio.create_task(_close_rounds_loop(application))
+            if configuration.app_env != "test"
+            else None
+        )
         try:
-            if configuration.azure_storage_connection_string:
-                application.state.blob_storage = BlobStorage(configuration)
             yield
         finally:
-            try:
-                await application.state.push_sender.close()
-            finally:
-                try:
-                    if application.state.blob_storage is not None:
-                        await application.state.blob_storage.close()
-                finally:
-                    await engine.dispose()
+            await _shutdown_application(application, round_closer_task)
 
-    application = FastAPI(title="Kinetix API", version="0.1.0", lifespan=lifespan)
+    return lifespan
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    configuration = settings if settings is not None else Settings()
+    application = FastAPI(
+        title="Kinetix API", version="0.1.0", lifespan=_create_lifespan(configuration)
+    )
     # Picture and routine uploads keep their own limiter; posts use the generic one.
     application.add_middleware(
         ProfileUploadLimit, max_picture_bytes=configuration.max_image_upload_bytes

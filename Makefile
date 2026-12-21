@@ -1,6 +1,6 @@
 UV ?= uv
 
-.PHONY: setup db storage dev migrate seed-exercises check
+.PHONY: setup db storage dev migrate seed-exercises seed-trainer-demo check
 
 setup:
 	$(UV) sync --locked --group dev --no-build
@@ -17,6 +17,9 @@ dev: db storage
 
 seed-exercises: storage migrate
 	$(UV) run --locked --no-build python -m app.features.training.seed --dataset "$(DATASET)"
+
+seed-trainer-demo: migrate
+	$(UV) run --locked --no-build python scripts/seed_trainer_poc_demo.py
 
 migrate: db
 	$(UV) run --locked --no-build alembic upgrade head

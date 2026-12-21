@@ -41,20 +41,26 @@ class NotificationResponse(BaseModel):
 async def record_notification(
     session: AsyncSession,
     recipient_id: int,
-    actor_id: int,
+    actor_id: int | None,
     kind: Literal[
         "friend_request",
         "friend_accepted",
         "post_like",
         "post_comment",
         "league",
+        "league_invitation",
+        "league_accepted",
+        "league_round_result",
+        "league_penalty",
         "jam",
+        "jam_invitation",
+        "jam_ended",
     ],
     target_id: int,
     preview: str = "",
 ) -> None:
     """Participate in the event transaction; callers own commit/rollback."""
-    if recipient_id != actor_id:
+    if actor_id is None or recipient_id != actor_id:
         session.add(
             Notification(user_id=recipient_id, actor_id=actor_id, kind=kind, target_id=target_id)
         )
@@ -63,6 +69,13 @@ async def record_notification(
             "friend_accepted",
             "post_like",
             "post_comment",
+            "league_invitation",
+            "league_accepted",
+            "league_round_result",
+            "league_penalty",
+            "league",
+            "jam_invitation",
+            "jam_ended",
         ):
             session.info.setdefault("friend_push_events", []).append(
                 (recipient_id, actor_id, kind, target_id, preview[:120])

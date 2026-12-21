@@ -37,6 +37,7 @@ from app.features.jams.schemas import (
     JamProgressParticipant,
     JamSummary,
 )
+from app.features.notifications.inbox import record_notification
 from app.features.posts.schemas import (
     WorkoutExercise,
     WorkoutSet,
@@ -283,6 +284,21 @@ async def end_jam(session: AsyncSession, user_id: int, jam_id: int) -> JamDetail
             await session.execute(
                 jam.update().where(jam.c.id == jam_id).values(ended_at=now, ended_by=user_id)
             )
+            recipient_ids = (
+                await session.scalars(
+                    sa.select(jam_participant.c.user_id)
+                    .join(users, users.c.id == jam_participant.c.user_id)
+                    .where(
+                        jam_participant.c.jam_id == jam_id,
+                        jam_participant.c.user_id != user_id,
+                        users.c.status == "active",
+                    )
+                )
+            ).all()
+            for recipient_id in recipient_ids:
+                await record_notification(
+                    session, int(recipient_id), user_id, "jam_ended", jam_id, row.title
+                )
             row = await _jam_row(session, jam_id)
         result = await _detail(session, user_id, row)
         await session.commit()
