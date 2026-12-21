@@ -1,6 +1,6 @@
 # Subscriptions, Free plan usage metering, and first-run tour
 
-Status: **Implemented** (routes, service, persistence, Alembic migration `20261221_01`, unit and PostgreSQL integration tests).
+Status: **Implemented** (routes, service, persistence, Alembic migration `20261221_04`, unit and PostgreSQL integration tests).
 
 This feature provides account-scoped state for:
 

@@ -13,11 +13,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.features.leagues.calendar import materialize_rounds
 from app.features.leagues.errors import LeagueNotFound
 from app.features.leagues.membership import eligible_at_close
-from app.features.leagues.models import league_member, league_round
+from app.features.leagues.models import league, league_member, league_round
 from app.features.leagues.penalties import penalties_at
 from app.features.leagues.presentation import member_picture_urls
 from app.features.leagues.result_models import league_result
 from app.features.leagues.standings import lock_league, round_standings
+from app.features.notifications.friend_push import deliver_queued_push_events
+from app.features.notifications.inbox import record_notification
 from app.features.posts.models import post
 
 
@@ -72,11 +74,52 @@ async def close_rounds(session: AsyncSession, row, now: datetime):
         if options:
             snapshot["penalty_options"] = options
             snapshot["selected_penalty_index"] = randbelow(len(options))
+        result_id = await session.scalar(
+            league_result.insert()
+            .values(league_id=row["id"], round_id=period["id"], snapshot=snapshot)
+            .returning(league_result.c.id)
+        )
+        for member_id in sorted(eligible):
+            await record_notification(
+                session, int(member_id), None, "league_round_result", int(result_id), row["name"]
+            )
+            if options and member_id in losers:
+                await record_notification(
+                    session, int(member_id), None, "league_penalty", int(result_id), row["name"]
+                )
+
+
+async def read_saved_result(session: AsyncSession, user_id: int, result_id: int, *, penalty: bool):
+    result = (
         await session.execute(
-            league_result.insert().values(
-                league_id=row["id"], round_id=period["id"], snapshot=snapshot
+            sa.select(league_result.c.league_id, league_result.c.snapshot)
+            .join(league_round, league_round.c.id == league_result.c.round_id)
+            .join(league_member, league_member.c.league_id == league_result.c.league_id)
+            .where(
+                league_result.c.id == result_id,
+                league_member.c.user_id == user_id,
+                league_member.c.joined_at < league_round.c.end_at,
+                eligible_at_close(league_result.c.league_id, user_id, league_round.c.end_at),
             )
         )
+    ).one_or_none()
+    if result is None:
+        raise LeagueNotFound
+    league_row = await lock_league(session, user_id, result.league_id)
+    snapshot = result.snapshot
+    assignment = None
+    if penalty:
+        index = snapshot.get("selected_penalty_index")
+        if user_id not in snapshot["loser_user_ids"] or index is None:
+            raise LeagueNotFound
+        assignment = snapshot["penalty_options"][index]
+    return {
+        "league_name": league_row.name,
+        "start_at": snapshot["start_at"],
+        "end_at": snapshot["end_at"],
+        "standings": snapshot["standings"],
+        "penalty": assignment,
+    }
 
 
 async def pending_results(session: AsyncSession, user_id: int, league_id: int, now=None):
@@ -283,3 +326,41 @@ async def list_shareable_results(
     except Exception:
         await session.rollback()
         raise
+
+
+async def close_due_rounds_once(session_factory, push_sender, now: datetime | None = None) -> None:
+    """Materialize and close any elapsed league rounds so notifications deliver proactively."""
+    current = now or datetime.now(UTC)
+    async with session_factory() as read_session:
+        league_ids = (
+            await read_session.scalars(
+                sa.select(league.c.id).where(league.c.timezone.is_not(None)).order_by(league.c.id)
+            )
+        ).all()
+
+    for league_id in league_ids:
+        events: list[tuple[int, int | None, str, int, str]] = []
+        async with session_factory() as session:
+            try:
+                row = (
+                    (
+                        await session.execute(
+                            sa.select(league)
+                            .where(league.c.id == league_id)
+                            .with_for_update(skip_locked=True)
+                        )
+                    )
+                    .mappings()
+                    .one_or_none()
+                )
+                if row is None:
+                    await session.rollback()
+                    continue
+                await close_rounds(session, row, current)
+                events = session.info.pop("friend_push_events", [])
+                await session.commit()
+            except Exception:
+                await session.rollback()
+                continue
+        if events:
+            await deliver_queued_push_events(events, session_factory, push_sender)

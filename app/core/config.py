@@ -60,6 +60,8 @@ class FcmServiceAccountConfig:
 
 
 class Settings(DatabaseSettings):
+    openai_api_key: SecretStr | None = None
+    openai_model: str = "gpt-5.6-luna"
     app_env: Literal["development", "test", "production"] = "development"
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
     cors_allowed_origins: list[str] = Field(default_factory=lambda: ["http://localhost:8081"])

@@ -10,6 +10,7 @@ from app.features.leagues.errors import LastLeagueAdmin, LeagueNotFound
 from app.features.leagues.membership import active_membership
 from app.features.leagues.models import (
     league,
+    league_direct_invitation,
     league_invitation,
     league_member,
     league_membership_absence,
@@ -85,6 +86,7 @@ async def delete_league(
             .values(last_seen_result_id=None)
         )
         for table in (
+            league_direct_invitation,
             league_invitation,
             league_penalty_pool,
             league_membership_absence,

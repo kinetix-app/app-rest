@@ -142,6 +142,51 @@ league_invitation = sa.Table(
     sa.Column("expires_at", sa.DateTime(timezone=True), nullable=False),
 )
 
+league_direct_invitation = sa.Table(
+    "league_direct_invitation",
+    Base.metadata,
+    sa.Column("id", sa.BigInteger(), primary_key=True),
+    sa.Column(
+        "league_id",
+        sa.BigInteger(),
+        sa.ForeignKey(LEAGUE_ID_REFERENCE, ondelete="CASCADE"),
+        nullable=False,
+    ),
+    sa.Column(
+        "inviter_id",
+        sa.BigInteger(),
+        sa.ForeignKey(USER_ID_REFERENCE, ondelete="CASCADE"),
+        nullable=False,
+    ),
+    sa.Column(
+        "recipient_id",
+        sa.BigInteger(),
+        sa.ForeignKey(USER_ID_REFERENCE, ondelete="CASCADE"),
+        nullable=False,
+    ),
+    sa.Column(
+        "status",
+        sa.String(16),
+        nullable=False,
+        comment="Values: pending, accepted, declined",
+    ),
+    sa.Column(
+        "created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()
+    ),
+    sa.Column("responded_at", sa.DateTime(timezone=True), nullable=True),
+)
+sa.Index(
+    "ix_league_direct_invitation_recipient_id",
+    league_direct_invitation.c.recipient_id,
+)
+sa.Index(
+    "uq_league_direct_invitation_open",
+    league_direct_invitation.c.league_id,
+    league_direct_invitation.c.recipient_id,
+    unique=True,
+    postgresql_where=league_direct_invitation.c.responded_at.is_(None),
+)
+
 
 league_penalty_pool = sa.Table(
     "league_penalty_pool",
