@@ -1,5 +1,6 @@
 """Owned routine transactions and catalogue queries."""
 
+import re
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 
@@ -184,6 +185,16 @@ def is_bookmarked(user_id: int) -> ColumnElement[bool]:
     )
 
 
+def normalize_exercise_name(value: str) -> str:
+    """Lowercase ASCII letters and digits; every other run of characters is one space."""
+    return re.sub(r"[^a-z0-9]+", " ", value.lower()).strip()
+
+
+def _normalized_name(column: ColumnElement[str]) -> ColumnElement[str]:
+    # Same rule as normalize_exercise_name, so "Push-up " matches "push up".
+    return sa.func.trim(sa.func.regexp_replace(sa.func.lower(column), "[^a-z0-9]+", " ", "g"))
+
+
 async def list_exercises(
     session: AsyncSession,
     user_id: int,
@@ -195,6 +206,7 @@ async def list_exercises(
     activity_type: str | None = None,
     bookmarked: bool | None = None,
     origin: Literal["catalogue", "custom"] | None = None,
+    exact_name: Sequence[str] | None = None,
 ) -> ExercisePage:
     # Project only list-card data; instructions/media variants remain in detail.
     bookmarked_expr = is_bookmarked(user_id)
@@ -213,6 +225,9 @@ async def list_exercises(
         query = query.where(exercise.c.activity_type == activity_type)
     if name and name.strip():
         query = query.where(exercise.c.name.icontains(name.strip(), autoescape=True))
+    names = sorted({normalize_exercise_name(value) for value in exact_name or []} - {""})
+    if names:
+        query = query.where(_normalized_name(exercise.c.name).in_(names))
     parts = [body_part] if isinstance(body_part, str) else (body_part or [])
     for column, values in (
         (exercise.c.target_muscles, [muscle_group] if muscle_group else []),
