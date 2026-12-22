@@ -590,6 +590,7 @@ async def test_catalogue_groups_name_search_and_summary_projection(training_api)
         "image_url",
         "bookmarked",
         "is_custom",
+        "form_check",
     }
     literal = await api.client.get("/api/v1/exercises", auth=api.alice, params={"name": "%_"})
     assert [item["id"] for item in literal.json()["items"]] == [api.own]
@@ -609,35 +610,34 @@ async def test_catalogue_groups_name_search_and_summary_projection(training_api)
     assert detail.json()["instructions"] == ["Control the movement"]
 
 
-async def test_exact_name_filter_ignores_case_and_punctuation(training_api):
+async def test_form_check_flag_is_listed_and_filters_the_catalogue(training_api):
     api = training_api
-    names = {
-        api.catalogue[0]: "Push-up ",
-        api.catalogue[1]: "Push-ups",
-        api.catalogue[2]: "Diamond Push up",
-        api.own: "push up",
-    }
     async with api.sessions.begin() as session:
-        for exercise_id, value in names.items():
-            await session.execute(
-                sa.update(exercise).where(exercise.c.id == exercise_id).values(name=value)
-            )
+        await session.execute(
+            sa.update(exercise)
+            .where(exercise.c.id.in_([api.catalogue[0], api.catalogue[2]]))
+            .values(form_check=True)
+        )
 
-    async def ids(**params):
+    async def listed(**params):
         response = await api.client.get("/api/v1/exercises", auth=api.alice, params=params)
         assert response.status_code == 200
-        return [item["id"] for item in response.json()["items"]]
+        return {item["id"]: item["form_check"] for item in response.json()["items"]}
 
-    wanted = ["PUSH UP", "diamond push-up", "push up"]
-    assert await ids(exact_name=wanted) == [api.catalogue[0], api.catalogue[2], api.own]
-    assert await ids(exact_name=wanted, origin="catalogue") == api.catalogue[0:3:2]
-    assert await ids(exact_name=wanted, name="diamond") == [api.catalogue[2]]
-    assert await ids(exact_name=wanted, limit=1, offset=1) == [api.catalogue[2]]
-    assert await ids(exact_name="Bob private") == []
-    assert await ids(exact_name=[" ", "-"]) == await ids()
-    for params in ({"exact_name": ["x"] * 101}, {"exact_name": "a" * 201}):
-        response = await api.client.get("/api/v1/exercises", auth=api.alice, params=params)
-        assert response.status_code == 422
+    everything = await listed()
+    assert everything[api.catalogue[0]] is True
+    assert everything[api.catalogue[1]] is False
+    assert everything[api.own] is False
+    flagged = [api.catalogue[0], api.catalogue[2]]
+    assert list(await listed(form_check="true")) == flagged
+    assert set(await listed(form_check="false")) == set(everything) - set(flagged)
+    assert list(await listed(form_check="true", limit=1, offset=1)) == [api.catalogue[2]]
+    assert await listed(form_check="true", origin="custom") == {}
+    assert (
+        await api.client.get("/api/v1/exercises", auth=api.alice, params={"form_check": "maybe"})
+    ).status_code == 422
+    detail = await api.client.get(f"/api/v1/exercises/{api.catalogue[0]}", auth=api.alice)
+    assert detail.json()["form_check"] is True
 
 
 async def test_routine_name_search_is_literal_and_owned(training_api):

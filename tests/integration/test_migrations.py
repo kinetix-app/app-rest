@@ -710,3 +710,49 @@ async def test_progress_upgrade_preserves_legacy_measurements_and_targets(integr
                 await transaction.rollback()
     finally:
         await engine.dispose()
+
+
+@pytest.mark.anyio
+async def test_form_check_migration_flags_only_matching_catalogue_exercises(integration_url):
+    engine = create_async_engine(integration_url)
+    schema = "migration_" + uuid4().hex
+    try:
+        async with engine.connect() as connection:
+            transaction = await connection.begin()
+            try:
+                await connection.execute(text(f'CREATE SCHEMA "{schema}"'))
+                await connection.execute(text(f'SET LOCAL search_path TO "{schema}"'))
+                await connection.run_sync(lambda conn: migrate(conn, "20261221_04"))
+                owner = await connection.scalar(
+                    text("INSERT INTO users DEFAULT VALUES RETURNING id")
+                )
+                for name, user_id in (
+                    ("Push-up", None),
+                    ("  Dumbbell One Arm Bent-over Row ", None),
+                    ("Bench press", None),
+                    ("Push-up", owner),
+                ):
+                    await connection.execute(
+                        text(
+                            "INSERT INTO exercise (activity_type,name,user_id) "
+                            "VALUES ('gym',:name,:user_id)"
+                        ),
+                        {"name": name, "user_id": user_id},
+                    )
+                await connection.run_sync(lambda conn: migrate(conn, "head"))
+                flags = (
+                    await connection.execute(text("SELECT form_check FROM exercise ORDER BY id"))
+                ).scalars()
+                assert list(flags) == [True, True, False, False]
+                await connection.run_sync(lambda conn: migrate(conn, "20261221_04", downgrade=True))
+                columns = {
+                    column["name"]
+                    for column in await connection.run_sync(
+                        lambda conn: inspect(conn).get_columns("exercise", schema=schema)
+                    )
+                }
+                assert "form_check" not in columns
+            finally:
+                await transaction.rollback()
+    finally:
+        await engine.dispose()

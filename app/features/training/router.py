@@ -65,7 +65,6 @@ ResourceId = Annotated[int, Path(gt=0, le=2**63 - 1)]
 Limit = Annotated[int, Query(ge=1, le=100)]
 Offset = Annotated[int, Query(ge=0, le=2**63 - 1)]
 BodyPart = Annotated[str, StringConstraints(max_length=100)]
-ExactName = Annotated[str, StringConstraints(max_length=200)]
 ROUTINE_NOT_FOUND_DETAIL = "Routine not found"
 EXERCISE_NOT_FOUND_DETAIL = "Exercise not found"
 PICTURE_STORAGE_UNAVAILABLE_DETAIL = "Routine picture storage is unavailable"
@@ -83,7 +82,7 @@ async def get_exercises(
     activity_type: Literal["gym", "cardio"] | None = None,
     bookmarked: bool | None = None,
     origin: Literal["catalogue", "custom"] | None = None,
-    exact_name: Annotated[list[ExactName] | None, Query(max_length=100)] = None,
+    form_check: bool | None = None,
     limit: Limit = 50,
     offset: Offset = 0,
 ) -> ExercisePage:
@@ -98,7 +97,7 @@ async def get_exercises(
         activity_type,
         bookmarked,
         origin,
-        exact_name,
+        form_check,
     )
 
 

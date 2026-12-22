@@ -5,8 +5,12 @@ from decimal import Decimal
 import pytest
 from pydantic import ValidationError
 
+from app.features.training.form_check import (
+    FORM_CHECK_EXERCISE_NAMES,
+    normalize_exercise_name,
+    supports_form_check,
+)
 from app.features.training.schemas import PlannedSet, SessionUpdate, WeightInput
-from app.features.training.service import normalize_exercise_name
 from app.features.training.units import canonical_weight, display_weight
 
 
@@ -125,5 +129,14 @@ def test_session_update_validation_rules():
         ("-", ""),
     ],
 )
-def test_exercise_names_normalize_like_the_database_filter(value, expected):
+def test_exercise_names_normalize_like_the_migration(value, expected):
     assert normalize_exercise_name(value) == expected
+
+
+def test_form_check_names_are_normalized_and_matched_loosely():
+    assert all(normalize_exercise_name(name) == name for name in FORM_CHECK_EXERCISE_NAMES)
+    assert supports_form_check("Push-up")
+    assert supports_form_check("  Dumbbell One Arm Bent-over Row ")
+    assert supports_form_check("Crunch (floor)")
+    assert not supports_form_check("Bench press")
+    assert not supports_form_check("Push-up on forearms")
