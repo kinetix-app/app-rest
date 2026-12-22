@@ -51,6 +51,16 @@ def test_fcm_service_account_settings_validation(rsa_pem_pair):
     assert parsed.project_id == "kinetix-dev"
     assert parsed.token_uri == "https://oauth2.googleapis.com/token"
 
+    # Supports Render-pasted single-quoted JSON, raw newlines, base64, and whitespace-only empty.
+    import base64
+
+    assert _make_settings("   ").fcm_service_account() is None
+    assert _make_settings(f"'{valid_json}'").fcm_service_account() == parsed
+    b64 = base64.b64encode(valid_json.encode("utf-8")).decode("ascii")
+    assert _make_settings(b64).fcm_service_account() == parsed
+    raw_newlines = valid_json.replace("\\n", "\n")
+    assert _make_settings(raw_newlines).fcm_service_account() == parsed
+
     for invalid in (
         "not-json",
         "[]",

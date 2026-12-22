@@ -1,9 +1,12 @@
 """Typed environment configuration without import-time database connections."""
 
+import base64
+import binascii
 import json
 from dataclasses import dataclass
 from decimal import Decimal
 from math import ceil
+from pathlib import Path
 from typing import Literal, Self
 from urllib.parse import urlsplit
 
@@ -195,8 +198,24 @@ class Settings(DatabaseSettings):
     def fcm_service_account(self) -> FcmServiceAccountConfig | None:
         if self.fcm_service_account_json is None:
             return None
+        raw = self.fcm_service_account_json.get_secret_value().strip()
+        if not raw:
+            return None
+        if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in ("'", '"'):
+            raw = raw[1:-1].strip()
+        if raw.startswith("/"):
+            secret_file = Path(raw)
+            if secret_file.is_file():
+                raw = secret_file.read_text(encoding="utf-8").strip()
+        if not raw.startswith("{"):
+            try:
+                decoded = base64.b64decode(raw, validate=True).decode("utf-8").strip()
+            except binascii.Error, UnicodeDecodeError:
+                decoded = ""
+            if decoded.startswith("{"):
+                raw = decoded
         try:
-            payload = json.loads(self.fcm_service_account_json.get_secret_value())
+            payload = json.loads(raw, strict=False)
         except json.JSONDecodeError:
             raise ValueError("FCM_SERVICE_ACCOUNT_JSON must be valid JSON") from None
         if not isinstance(payload, dict):
