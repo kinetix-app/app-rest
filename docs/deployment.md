@@ -70,6 +70,16 @@ Build the API image from the migrated release revision. Start the API with the
 image's default command and check `/health/live` and `/health/ready`. Then verify
 authenticated access with a production Clerk session.
 
+## Manually redeploy on Render
+
+1. In the `production` GitHub Actions environment, add the `RENDER_DEPLOY_HOOK_URL`
+   secret set to the Render service's deploy hook URL.
+2. Open **Actions → Redeploy Render service → Run workflow** on the default branch.
+   The workflow sends a `POST` request to the deploy hook without printing the URL
+   and checks for a `2xx` HTTP response. It serializes concurrent redeploy requests.
+3. Verify the deployment in Render and confirm `/health/live` and `/health/ready`
+   report healthy once the rollout finishes.
+
 ## Seed production data
 
 Run one-off jobs from the backend runtime image for the deployed release, after

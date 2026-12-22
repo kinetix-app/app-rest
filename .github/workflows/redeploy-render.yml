@@ -1,0 +1,33 @@
+name: Redeploy Render service
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-render-redeploy
+  cancel-in-progress: false
+
+jobs:
+  redeploy:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 5
+    steps:
+      - name: Trigger Render deploy hook
+        env:
+          RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+        run: |
+          if [[ -z "$RENDER_DEPLOY_HOOK_URL" ]]; then
+            echo "::error::Set RENDER_DEPLOY_HOOK_URL in the production GitHub environment."
+            exit 1
+          fi
+          status_code="$(curl --silent --show-error --request POST --max-time 30 --output /dev/null --write-out '%{http_code}' "$RENDER_DEPLOY_HOOK_URL")"
+          echo "Render deploy hook returned HTTP ${status_code}."
+          if [[ "$status_code" -lt 200 || "$status_code" -ge 300 ]]; then
+            echo "::error::Render deploy hook failed with HTTP ${status_code}."
+            exit 1
+          fi
