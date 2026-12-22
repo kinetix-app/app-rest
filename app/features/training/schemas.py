@@ -145,6 +145,7 @@ class ExerciseResponse(BaseModel):
     gif_urls: dict[str, str] | None
     bookmarked: bool = False
     is_custom: bool = False
+    form_check: bool = False
     creator: ExerciseCreator | None = None
     is_creator: bool = False
 
@@ -213,6 +214,7 @@ class ExerciseSummary(BaseModel):
     image_url: str | None
     bookmarked: bool = False
     is_custom: bool = False
+    form_check: bool = False
 
 
 def _normalize_body_parts(values: list[str]) -> list[str]:

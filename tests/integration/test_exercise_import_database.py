@@ -111,6 +111,8 @@ async def test_seed_retries_preserve_ids_metadata_and_unrelated_records(
     assert catalogue["imported_at"].tzinfo is not None
     for key, value in dataset[0].data.database_values().items():
         assert catalogue[key] == value
+    assert catalogue["form_check"] is False
+    assert all(row["form_check"] is False for row in before[:2])
     assert catalogue["image_url"] == catalogue["image_urls"]["480p"]
     assert len(catalogue["image_urls"]) == 2
     assert catalogue["video_url"].startswith("http://media.test/test-exercises/")
@@ -133,6 +135,10 @@ async def test_seed_retries_preserve_ids_metadata_and_unrelated_records(
     await seed_exercises(dataset, storage, sessions)
     assert (await rows(sessions))[-1]["id"] == catalogue["id"]
     assert (await rows(sessions))[-1]["name"] == "Changed metadata"
+    # The flag follows the name on every seed run.
+    dataset[0].data.name = "Push-up"
+    await seed_exercises(dataset, storage, sessions)
+    assert (await rows(sessions))[-1]["form_check"] is True
 
 
 async def test_database_failure_rolls_back_all_exercise_rows(exercise_database, exercise_export):

@@ -20,6 +20,16 @@ exercise = sa.Table(
         comment="Values: gym, running, cycling, walking. Sprint 1 uses gym.",
     ),
     sa.Column("name", sa.Text(), nullable=False),
+    sa.Column(
+        "form_check",
+        sa.Boolean(),
+        nullable=False,
+        server_default=sa.false(),
+        comment=(
+            "True when the application's AI form check can analyse this catalogue exercise. "
+            "Custom exercises are always false."
+        ),
+    ),
     sa.Column("overview", sa.Text(), nullable=True),
     sa.Column("body_parts", postgresql.ARRAY(sa.Text()), nullable=True),
     sa.Column("equipments", postgresql.ARRAY(sa.Text()), nullable=True),

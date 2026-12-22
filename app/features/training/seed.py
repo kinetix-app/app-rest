@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.config import Settings
 from app.core.storage.azure import BlobStorage
 from app.db.session import create_database_engine
+from app.features.training.form_check import supports_form_check
 from app.features.training.models import exercise
 from app.features.training.seed_dataset import SeedExercise, load_dataset
 
@@ -40,9 +41,11 @@ async def seed_exercises(
             )
             media_count += 1
         images = {key: urls[asset.blob_name] for key, asset in item.images.items()}
+        values = item.data.database_values()
         rows.append(
-            item.data.database_values()
+            values
             | {
+                "form_check": supports_form_check(values.get("name") or ""),
                 "image_urls": images,
                 "image_url": images[item.default_image],
                 "video_url": urls[item.video.blob_name],

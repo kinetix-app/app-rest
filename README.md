@@ -323,7 +323,7 @@ active local account; clients never supply an owner ID.
 | `GET /api/v1/routines/{id}` | Read an owned routine, its ordered slots and exercise details. |
 | `POST /api/v1/routines` | Save a routine and return its detail with status 201. |
 | `PATCH /api/v1/routines/{id}` | Change its name and/or replace its ordered exercise selection. |
-| `GET /api/v1/exercises` | Browse selectable gym exercises; optionally filter by `body_part`, `name` or `exact_name`. |
+| `GET /api/v1/exercises` | Browse selectable gym exercises; optionally filter by `body_part`, `name` or `form_check`. |
 | `GET /api/v1/exercises/body-parts` | Sorted distinct selectable body-part names for filter chips. |
 | `GET /api/v1/exercises/muscle-groups` | Legacy target-muscle options. |
 | `GET /api/v1/exercises/{id}` | Read a selectable gym exercise, instructions and media URLs. |
@@ -338,15 +338,15 @@ exercises, including those without body-part metadata. The legacy `muscle_group`
 still matches target muscles for existing API clients; the application uses body parts.
 Exercise lists also accept `name` (up to 200 characters); routine lists accept `name`
 (up to 150). Name search is a case-insensitive literal substring, ignoring surrounding
-whitespace. `%` and `_` are ordinary characters. The repeatable `exact_name` exercise filter (up to
-100 values, 200 characters each) keeps exercises whose whole name equals any value once both are
-lowercased and every run of characters other than ASCII letters and digits becomes one space, so
-`exact_name=push up` matches `Push-up`. The application uses it to list the exercises AI form check
-supports. Blank values are ignored. Name, exact-name, body-part selection and legacy muscle filters
+whitespace. `%` and `_` are ordinary characters. `form_check=true` keeps the catalogue exercises that the
+application's AI form check can analyse (`false` keeps the rest). Each exercise in lists and
+details carries the same `form_check` flag; custom exercises are always `false`. The flagged names
+live in `app/features/training/form_check.py`; the seed command and migration `20261222_01` set the
+flag from them. Name, form-check, body-part selection and legacy muscle filters
 combine with AND, before pagination.
 
 Exercise lists project only `id`, `name`, `activity_type`, `body_parts`, `target_muscles`,
-`equipments` and `image_url` in SQL and in the summary DTO. Instructions, overview and
+`equipments`, `image_url` and `form_check` in SQL and in the summary DTO. Instructions, overview and
 media variants remain on exercise detail and nested routine detail. Body-part options
 come from the full accessible catalogue independently of name search and pagination;
 private/non-gym exercises cannot disclose filter options.
