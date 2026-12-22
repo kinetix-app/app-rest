@@ -6,6 +6,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.features.training.schemas import PlannedSet, SessionUpdate, WeightInput
+from app.features.training.service import normalize_exercise_name
 from app.features.training.units import canonical_weight, display_weight
 
 
@@ -112,3 +113,17 @@ def test_session_update_validation_rules():
     ):
         with pytest.raises(ValidationError):
             SessionUpdate.model_validate(invalid)
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("Push-up", "push up"),
+        ("  Diamond Push up ", "diamond push up"),
+        ("Dumbbell One Arm Bent-over Row", "dumbbell one arm bent over row"),
+        ("Crunch (floor)", "crunch floor"),
+        ("-", ""),
+    ],
+)
+def test_exercise_names_normalize_like_the_database_filter(value, expected):
+    assert normalize_exercise_name(value) == expected
